@@ -350,9 +350,9 @@ def verify_active_session(token: str, *, allow_untracked_for_unit_tests: bool = 
 
 
 def is_auth_enabled() -> bool:
-    """Toggle authentication via AUTH_ENABLED env var (defaults to false for testing)."""
-    val = os.environ.get("AUTH_ENABLED", "false").strip().lower()
-    return val in ("1", "true", "yes", "on")
+    """Require authentication unless explicitly disabled for isolated tests."""
+    val = os.environ.get("AUTH_ENABLED", "true").strip().lower()
+    return val not in ("0", "false", "no", "off")
 
 
 def get_env_admin_password() -> str:

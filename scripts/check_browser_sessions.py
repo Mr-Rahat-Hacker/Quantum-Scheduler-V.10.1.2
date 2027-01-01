@@ -11,7 +11,8 @@ from pathlib import Path
 def run(tmp):
     for key in ("POSTGRES_ADMIN_URL", "TENANT_DB_BASE_URL", "MASTER_DATABASE_URL", "ADMIN_PASSWORD"):
         os.environ.pop(key, None)
-    os.environ.update(AUTH_ENABLED="true", SESSION_SECRET=secrets.token_hex(32),
+    os.environ.pop("AUTH_ENABLED", None)
+    os.environ.update(SESSION_SECRET=secrets.token_hex(32),
                       TENANTS_DB_DIR=str(tmp), DATABASE_URL=f"sqlite:///{tmp}/local.db")
     if "--postgres" in sys.argv:
         import pgserver
@@ -36,6 +37,9 @@ def run(tmp):
         return {**browser, "Authorization": f"Bearer {handle}"}
 
     with TestClient(app, base_url="https://localhost") as c:
+        status = c.get("/api/auth/status").json()
+        assert status["auth_enabled"] is True and status["authenticated"] is False
+        assert c.get("/api/settings").status_code == 401
         assert c.post(restore).status_code == 403
         assert c.post(restore, headers={**browser, "Sec-Fetch-Site": "cross-site"}).status_code == 403
         assert not any(c.post(restore, headers=browser).json().values())
@@ -66,6 +70,8 @@ def run(tmp):
         assert c.post(restore, headers=browser).json() == {"college_user": None, "super_admin": platform}
         assert c.post("/api/super-admin/auth/logout", headers=auth(platform)).is_success
         assert not dict(c.cookies)
+        assert c.get("/api/settings").status_code == 401
+        assert c.get("/api/auth/status").json()["authenticated"] is False
         c.cookies.update(old)
         assert not any(c.post(restore, headers=browser).json().values())
         r = c.post("/api/auth/login", json={"username": "admin", "college_slug": "mssu", "password": pw})
