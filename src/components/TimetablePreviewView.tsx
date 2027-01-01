@@ -1,7 +1,13 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Download, GripVertical, AlertTriangle, XCircle, X, ArrowLeftRight } from 'lucide-react';
+import { Download, GripVertical, AlertTriangle, XCircle, X, ArrowLeftRight, Palette } from 'lucide-react';
 import { api } from '../api';
 import type { MovePreviewResult, VersionDetail, VersionSummary } from '../types';
+import {
+  buildSubjectColorMap,
+  colorPairForIndex,
+  normalizeSubjectColorKey,
+  type SubjectColorPair,
+} from '../utils/subjectColors';
 import { SolverDiagnosticsPanel } from './SolverDiagnosticsPanel';
 
 interface TimetablePreviewViewProps {
@@ -22,6 +28,7 @@ interface CellData {
   isLab: boolean;
   duration: number;
   isContinuation: boolean;
+  colors: SubjectColorPair;
 }
 
 interface PendingMove {
@@ -50,6 +57,7 @@ export const TimetablePreviewView: React.FC<TimetablePreviewViewProps> = ({
   const [checkingMove, setCheckingMove] = useState(false);
   const [pendingMove, setPendingMove] = useState<PendingMove | null>(null);
   const [applyingMove, setApplyingMove] = useState(false);
+  const [showColorKey, setShowColorKey] = useState(false);
 
   const loadVersionDetail = async (targetId: number) => {
     setLoading(true);
@@ -98,6 +106,17 @@ export const TimetablePreviewView: React.FC<TimetablePreviewViewProps> = ({
     }
   }, [entityOptions, entityId]);
 
+  const subjectColorMap = useMemo(() => {
+    if (!detail) return new Map<string, SubjectColorPair>();
+    const subName = new Map(
+      detail.entities.subjects.map((s) => [`${s.course_id}::${s.subject_id}`, s.subject_name])
+    );
+    const fallbackKeys = detail.assignments.map((a) =>
+      normalizeSubjectColorKey(subName.get(`${a.course_id}::${a.subject_id}`), a.subject_id)
+    );
+    return buildSubjectColorMap(detail.entities.subjects, fallbackKeys);
+  }, [detail]);
+
   const cellGrid = useMemo(() => {
     const map = new Map<string, CellData>();
     if (!detail || !entityId) return map;
@@ -117,6 +136,8 @@ export const TimetablePreviewView: React.FC<TimetablePreviewViewProps> = ({
 
       const sName = subName.get(`${a.course_id}::${a.subject_id}`) || a.subject_id;
       const isLab = a.session_type.includes('Lab');
+      const colorKey = normalizeSubjectColorKey(sName, a.subject_id);
+      const colors = subjectColorMap.get(colorKey) ?? colorPairForIndex(0);
       for (let off = 0; off < a.duration; off++) {
         map.set(`${a.slot_index + off}::${a.day_index}`, {
           assignmentId: a.id,
@@ -131,11 +152,22 @@ export const TimetablePreviewView: React.FC<TimetablePreviewViewProps> = ({
           isLab,
           duration: a.duration,
           isContinuation: off > 0,
+          colors,
         });
       }
     }
     return map;
-  }, [detail, viewKind, entityId]);
+  }, [detail, viewKind, entityId, subjectColorMap]);
+
+  const activeSubjectLegend = useMemo(() => {
+    const seen = new Map<string, SubjectColorPair>();
+    for (const cell of cellGrid.values()) {
+      if (!seen.has(cell.title)) {
+        seen.set(cell.title, cell.colors);
+      }
+    }
+    return Array.from(seen.entries()).sort((a, b) => a[0].localeCompare(b[0]));
+  }, [cellGrid]);
 
   const executeMove = async (assignmentId: number, targetDay: number, targetSlot: number, force: boolean) => {
     if (!detail) return;
@@ -325,21 +357,55 @@ export const TimetablePreviewView: React.FC<TimetablePreviewViewProps> = ({
           </div>
 
           <div className="flex flex-wrap items-center gap-3 text-[10px] text-slate-600 shrink-0">
-            <span className="inline-flex items-center gap-1">
-              <span className="w-2.5 h-2.5 rounded-xs bg-[#BDD7EE] border border-slate-300" />
-              Lecture
+            <span className="inline-flex items-center gap-1" title="Each subject gets its own color">
+              <span className="w-2.5 h-2.5 rounded-xs bg-[#94BFEB] border border-[#2B6BAB]/40" />
+              Lecture (deeper)
             </span>
-            <span className="inline-flex items-center gap-1">
-              <span className="w-2.5 h-2.5 rounded-xs bg-[#C0C0C0] border border-slate-300" />
-              Lab
+            <span className="inline-flex items-center gap-1" title="Matching lighter shade of the same subject color">
+              <span className="w-2.5 h-2.5 rounded-xs bg-[#D8E8F8] border border-slate-300 border-l-2 border-l-[#2B6BAB]" />
+              Lab (lighter match)
             </span>
             <span className="inline-flex items-center gap-1">
               <span className="w-2.5 h-2.5 rounded-xs bg-[#FFFF00] border border-slate-300" />
               Break
             </span>
-            <span className="hidden xl:inline text-slate-400">Drag or click to swap</span>
+            {activeSubjectLegend.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setShowColorKey((prev) => !prev)}
+                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-slate-300 bg-white text-slate-700 hover:bg-slate-100 font-semibold cursor-pointer"
+              >
+                <Palette className="w-2.5 h-2.5" />
+                <span>Colors ({activeSubjectLegend.length})</span>
+              </button>
+            )}
           </div>
         </div>
+
+        {showColorKey && activeSubjectLegend.length > 0 && (
+          <div className="px-2.5 py-1.5 bg-white border-b border-slate-200 flex flex-wrap gap-1.5">
+            {activeSubjectLegend.map(([name, c]) => (
+              <span
+                key={name}
+                className="inline-flex items-center gap-1.5 px-1.5 py-0.5 rounded border border-slate-200 bg-slate-50 text-[10px] text-slate-800"
+              >
+                <span className="inline-flex items-center">
+                  <span
+                    className="w-2.5 h-2.5 rounded-l-xs border border-slate-300"
+                    style={{ backgroundColor: c.lecture }}
+                    title="Lecture color"
+                  />
+                  <span
+                    className="w-2.5 h-2.5 rounded-r-xs border border-l-0 border-slate-300"
+                    style={{ backgroundColor: c.lab }}
+                    title="Lab color (lighter match)"
+                  />
+                </span>
+                <span className="font-medium truncate max-w-[160px]">{name}</span>
+              </span>
+            ))}
+          </div>
+        )}
 
         {loading || !detail ? (
           <div className="h-72 animate-pulse bg-slate-50" />
@@ -431,12 +497,19 @@ export const TimetablePreviewView: React.FC<TimetablePreviewViewProps> = ({
                               }
                             }}
                             onClick={() => handleCellClick(dIdx, sIdx, cell)}
+                            style={
+                              cell
+                                ? {
+                                    backgroundColor: cell.isLab ? cell.colors.lab : cell.colors.lecture,
+                                    borderLeftColor: cell.isLab ? cell.colors.accent : undefined,
+                                    borderLeftWidth: cell.isLab ? '3px' : undefined,
+                                  }
+                                : undefined
+                            }
                             className={`border border-slate-300 px-1 py-1 h-[50px] text-center align-middle leading-[1.15] text-slate-900 select-none transition-colors ${
                               !cell
                                 ? 'bg-white text-slate-300 hover:bg-indigo-50/40 cursor-pointer'
-                                : cell.isLab
-                                  ? 'bg-[#C0C0C0] cursor-grab active:cursor-grabbing'
-                                  : 'bg-[#BDD7EE] cursor-grab active:cursor-grabbing'
+                                : 'cursor-grab active:cursor-grabbing hover:brightness-95'
                             } ${isHovered ? 'ring-2 ring-inset ring-indigo-600' : ''} ${
                               isSelected ? 'ring-2 ring-inset ring-slate-900' : ''
                             }`}

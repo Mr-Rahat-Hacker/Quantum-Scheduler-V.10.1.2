@@ -97,26 +97,40 @@ def test_dynamic_breaks_block_2h_lab_starts():
     assert invalid == {1, 3, 6}
 
 
-def test_excel_export_preserves_exact_legacy_colors():
+def _rgb_luminance(rgb: str) -> float:
+    hx = rgb[-6:]
+    r, g, b = int(hx[0:2], 16) / 255.0, int(hx[2:4], 16) / 255.0, int(hx[4:6], 16) / 255.0
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b
+
+
+def test_excel_export_preserves_header_break_and_matches_subject_lab_colors():
     entities = {
         "courses": [{"course_id": "C1", "course_name": "Div-A"}],
-        "subjects": [{"course_id": "C1", "subject_id": "OS", "subject_name": "Operating System", "lecture_hours": 1, "lab_hours": 2}],
-        "faculty": [{"faculty_id": "F1", "faculty_name": "Prof A", "subjects": "OS"}],
+        "subjects": [
+            {"course_id": "C1", "subject_id": "OS", "subject_name": "Operating System", "lecture_hours": 1, "lab_hours": 2},
+            {"course_id": "C1", "subject_id": "DB", "subject_name": "Database Systems", "lecture_hours": 1, "lab_hours": 0},
+        ],
+        "faculty": [{"faculty_id": "F1", "faculty_name": "Prof A", "subjects": "OS,DB"}],
         "rooms": [{"room_id": "R1", "capacity": 40, "course_id": "C1"}],
         "labs": [{"lab_id": "L1", "subject_id": "OS", "capacity": 40}],
     }
     assignments = [
         {"course_id": "C1", "subject_id": "OS", "faculty_id": "F1", "day_index": 0, "slot_index": 0, "duration": 1, "location_id": "R1", "session_type": "Lecture"},
         {"course_id": "C1", "subject_id": "OS", "faculty_id": "F1", "day_index": 1, "slot_index": 2, "duration": 2, "location_id": "L1", "session_type": "Lab2H"},
+        {"course_id": "C1", "subject_id": "DB", "faculty_id": "F1", "day_index": 2, "slot_index": 0, "duration": 1, "location_id": "R1", "session_type": "Lecture"},
     ]
     xlsx = generate_excel_bytes("course", entities, DEFAULT_SETTINGS, assignments)
     wb = load_workbook(io.BytesIO(xlsx))
     ws = wb.active
     assert "Div-A" in str(ws["A1"].value)
     assert ws["A1"].fill.start_color.rgb.endswith("E800A3")
-    assert ws["B2"].fill.start_color.rgb.endswith("BDD7EE")
     assert ws["B4"].fill.start_color.rgb.endswith("FFFF00")
-    assert ws["C5"].fill.start_color.rgb.endswith("C0C0C0")
+    os_lec = ws["B2"].fill.start_color.rgb[-6:]
+    os_lab = ws["C5"].fill.start_color.rgb[-6:]
+    db_lec = ws["D2"].fill.start_color.rgb[-6:]
+    assert os_lec != db_lec
+    assert os_lec != os_lab
+    assert _rgb_luminance(os_lab) > _rgb_luminance(os_lec)
 
 
 def test_shared_subject_balances_equally_with_one_teacher_per_batch():

@@ -1,5 +1,6 @@
+import colorsys
 import io
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional, Tuple
 
 from openpyxl import Workbook
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
@@ -7,17 +8,92 @@ from openpyxl.utils import get_column_letter
 
 from .data_utils import compute_active_days
 
-# Exact legacy color scheme preserved from original Quantum Scheduler
+# Header & Break colors preserved from original Quantum Scheduler
 HEADER_FILL = PatternFill(start_color="E800A3", end_color="E800A3", fill_type="solid")  # Magenta
 BREAK_FILL = PatternFill(start_color="FFFF00", end_color="FFFF00", fill_type="solid")   # Yellow
-LECTURE_FILL = PatternFill(start_color="BDD7EE", end_color="BDD7EE", fill_type="solid") # Light Blue
-LAB_FILL = PatternFill(start_color="C0C0C0", end_color="C0C0C0", fill_type="solid")     # Grey
+DEFAULT_LECTURE_FILL = PatternFill(start_color="94BFEB", end_color="94BFEB", fill_type="solid")
+DEFAULT_LAB_FILL = PatternFill(start_color="D8E8F8", end_color="D8E8F8", fill_type="solid")
 
 HEADER_FONT = Font(color="FFFFFF", bold=True)
 TIME_FONT = Font(bold=True)
 THIN_SIDE = Side(style="thin")
 CELL_BORDER = Border(left=THIN_SIDE, right=THIN_SIDE, top=THIN_SIDE, bottom=THIN_SIDE)
 CELL_ALIGNMENT = Alignment(horizontal="center", vertical="center", wrap_text=True)
+
+# 36 maximally spaced hues avoiding Break yellow (52..68) and Header magenta (310..332).
+# Kept in exact parity with src/utils/subjectColors.ts so Preview and Excel always match.
+SUBJECT_BASE_HUES: List[int] = [
+    210, 142, 26, 268, 182, 348, 92, 236, 40, 162, 290, 12,
+    196, 118, 338, 222, 172, 46, 254, 4, 130, 280, 202, 78,
+    356, 244, 152, 33, 300, 189, 105, 216, 19, 261, 167, 343,
+]
+
+
+def _avoid_reserved_hue(raw_hue: float) -> float:
+    h = raw_hue % 360.0
+    if 52.0 <= h <= 68.0:
+        h = 48.0 if h < 60.0 else 74.0
+    if 310.0 <= h <= 332.0:
+        h = 304.0 if h < 321.0 else 337.0
+    return h
+
+
+def _hsl_hex(hue_deg: float, sat: float, light: float) -> str:
+    r, g, b = colorsys.hls_to_rgb((hue_deg % 360.0) / 360.0, light, sat)
+    return f"{round(r * 255):02X}{round(g * 255):02X}{round(b * 255):02X}"
+
+
+def color_pair_for_index(index: int) -> Tuple[str, str, str]:
+    """Return (lecture_hex, lab_hex, accent_hex) with lab strictly lighter in the same hue.
+
+    Supports unlimited subjects via golden-angle expansion past the 36 base hues.
+    """
+    if index < len(SUBJECT_BASE_HUES):
+        hue = float(SUBJECT_BASE_HUES[index])
+        sat_boost = 0.0
+    else:
+        extra = index - len(SUBJECT_BASE_HUES)
+        hue = _avoid_reserved_hue(17.0 + extra * 137.508)
+        sat_boost = 0.08 if extra % 2 == 0 else -0.10
+
+    lec_light = 0.72 if 38.0 <= hue <= 165.0 else 0.75
+    lec_sat = min(0.82, max(0.46, 0.68 + sat_boost))
+    lab_sat = min(0.80, max(0.44, 0.68 + sat_boost))
+    acc_sat = min(0.75, max(0.45, 0.60 + sat_boost * 0.5))
+
+    return (
+        _hsl_hex(hue, lec_sat, lec_light),
+        _hsl_hex(hue, lab_sat, 0.91),
+        _hsl_hex(hue, acc_sat, 0.42),
+    )
+
+
+def _normalize_subject_key(subject_name: Any, subject_id: Any) -> str:
+    clean_name = str(subject_name or "").strip().lower()
+    if clean_name:
+        return clean_name
+    return str(subject_id or "").strip().lower() or "subject"
+
+
+def build_subject_color_map(
+    entities: Dict[str, List[Dict[str, Any]]],
+    assignments: List[Dict[str, Any]],
+) -> Dict[str, Tuple[str, str, str]]:
+    """Map every unique subject key to a distinct (lecture_hex, lab_hex, accent_hex) triple."""
+    sub_name_map = {
+        (s["course_id"], s["subject_id"]): s.get("subject_name", "")
+        for s in entities.get("subjects", [])
+    }
+    keys = {
+        _normalize_subject_key(s.get("subject_name"), s.get("subject_id"))
+        for s in entities.get("subjects", [])
+    }
+    for a in assignments:
+        s_name = sub_name_map.get((a.get("course_id"), a.get("subject_id")), "")
+        keys.add(_normalize_subject_key(s_name, a.get("subject_id")))
+
+    sorted_keys = sorted(keys)
+    return {key: color_pair_for_index(idx) for idx, key in enumerate(sorted_keys)}
 
 
 def sanitize_sheet_name(name: str, used: set) -> str:
@@ -70,7 +146,30 @@ def build_row_timeline(settings: Dict[str, Any]) -> List[Dict[str, Any]]:
     return rows
 
 
-def _apply_formatting(ws, print_title: str = "", is_demo: bool = False) -> None:
+def _apply_formatting(
+    ws,
+    print_title: str = "",
+    is_demo: bool = False,
+    cell_styles: Optional[Dict[Tuple[int, int], Tuple[str, str, bool]]] = None,
+) -> None:
+    fill_cache: Dict[str, PatternFill] = {}
+    lab_border_cache: Dict[str, Border] = {}
+
+    def _fill_for(hex_rgb: str) -> PatternFill:
+        if hex_rgb not in fill_cache:
+            fill_cache[hex_rgb] = PatternFill(start_color=hex_rgb, end_color=hex_rgb, fill_type="solid")
+        return fill_cache[hex_rgb]
+
+    def _lab_border(accent_hex: str) -> Border:
+        if accent_hex not in lab_border_cache:
+            lab_border_cache[accent_hex] = Border(
+                left=Side(style="medium", color=accent_hex),
+                right=THIN_SIDE,
+                top=THIN_SIDE,
+                bottom=THIN_SIDE,
+            )
+        return lab_border_cache[accent_hex]
+
     # Header row
     for cell in ws[1]:
         cell.fill = HEADER_FILL
@@ -88,10 +187,15 @@ def _apply_formatting(ws, print_title: str = "", is_demo: bool = False) -> None:
                 cell.font = TIME_FONT
             elif text and ("[Break]" in text or text in ("Tea Break", "Lunch Break") or "Break" in text and "[" not in text):
                 cell.fill = BREAK_FILL
+            elif cell_styles and (cell.row, cell.column) in cell_styles:
+                bg_hex, accent_hex, is_lab = cell_styles[(cell.row, cell.column)]
+                cell.fill = _fill_for(bg_hex)
+                if is_lab:
+                    cell.border = _lab_border(accent_hex)
             elif "[Lab]" in text:
-                cell.fill = LAB_FILL
+                cell.fill = DEFAULT_LAB_FILL
             elif "[Lecture]" in text:
-                cell.fill = LECTURE_FILL
+                cell.fill = DEFAULT_LECTURE_FILL
 
     # Auto-adjust column widths (compact & readable on single landscape page)
     for col_idx in range(1, ws.max_column + 1):
@@ -133,9 +237,10 @@ def generate_excel_bytes(
 ) -> bytes:
     """Build a color-formatted .xlsx workbook in memory for course, faculty, or lab view.
 
-    Always places the batch/course name (or faculty/lab label) in the top-left A1 header
-    cell and print header of every sheet without altering Row 1/Row 2+ coordinates or
-    legacy colors. When is_demo=True, also labels sheets and metadata as DEMO.
+    Assigns every subject a distinct color family where its Lab uses a lighter matching
+    tint and matching left accent border (matching the web Timetable Preview exactly).
+    Always places the batch/course name (or faculty/lab label) in cell A1 and the print
+    header of every sheet without altering Row 1/Row 2+ coordinates or header/break colors.
     """
     active_days, _ = compute_active_days(settings)
     timeline = build_row_timeline(settings)
@@ -146,6 +251,7 @@ def generate_excel_bytes(
         (s["course_id"], s["subject_id"]): s["subject_name"]
         for s in entities.get("subjects", [])
     }
+    subject_colors = build_subject_color_map(entities, assignments)
 
     wb = Workbook()
     if is_demo:
@@ -189,6 +295,7 @@ def generate_excel_bytes(
         ws.append([_safe_excel_text(corner_text)] + active_days)
 
         grid: Dict[tuple, str] = {}
+        grid_styles: Dict[tuple, Tuple[str, str, bool]] = {}
         for a in assignments:
             match = (
                 (kind == "course" and a["course_id"] == entity_id)
@@ -201,7 +308,12 @@ def generate_excel_bytes(
             sub_name = sub_name_map.get((a["course_id"], a["subject_id"]), a["subject_id"])
             fac_name = fac_name_map.get(a["faculty_id"], a["faculty_id"])
             course_name = course_name_map.get(a["course_id"], a["course_id"])
-            type_tag = "Lab" if "Lab" in a["session_type"] else "Lecture"
+            is_lab = "Lab" in a["session_type"]
+            type_tag = "Lab" if is_lab else "Lecture"
+
+            sub_key = _normalize_subject_key(sub_name, a["subject_id"])
+            lec_hex, lab_hex, acc_hex = subject_colors.get(sub_key, color_pair_for_index(0))
+            bg_hex = lab_hex if is_lab else lec_hex
 
             if kind == "course":
                 entry = _safe_excel_text(f"{sub_name}\n({fac_name})\n@{a['location_id']} [{type_tag}]")
@@ -211,17 +323,25 @@ def generate_excel_bytes(
                 entry = _safe_excel_text(f"{sub_name}\n({course_name})\n- {fac_name} - [Lab]")
 
             for offset in range(int(a.get("duration", 1))):
-                grid[(a["slot_index"] + offset, a["day_index"])] = entry
+                coord = (a["slot_index"] + offset, a["day_index"])
+                grid[coord] = entry
+                grid_styles[coord] = (bg_hex, acc_hex, is_lab)
 
-        for row_item in timeline:
+        cell_styles: Dict[Tuple[int, int], Tuple[str, str, bool]] = {}
+        for row_offset, row_item in enumerate(timeline):
+            excel_row = 2 + row_offset
             if row_item["kind"] == "break":
                 break_label = _safe_excel_text(row_item["name"])
                 ws.append([_safe_excel_text(row_item["label"])] + [break_label for _ in active_days])
             else:
                 s_idx = row_item["slot_index"]
                 ws.append([_safe_excel_text(row_item["label"])] + [grid.get((s_idx, d_idx), "") for d_idx in range(len(active_days))])
+                for d_idx in range(len(active_days)):
+                    style = grid_styles.get((s_idx, d_idx))
+                    if style:
+                        cell_styles[(excel_row, 2 + d_idx)] = style
 
-        _apply_formatting(ws, print_title=print_title, is_demo=is_demo)
+        _apply_formatting(ws, print_title=print_title, is_demo=is_demo, cell_styles=cell_styles)
 
     if len(wb.worksheets) > 1 and default_ws in wb.worksheets:
         wb.remove(default_ws)

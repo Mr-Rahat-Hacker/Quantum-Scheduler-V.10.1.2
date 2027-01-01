@@ -83,9 +83,13 @@ def test_demo_excel_export_is_labeled_demo_and_preserves_legacy_colors():
     assert "Div-A" in str(ws["A1"].value)
     assert "DEMO" in (wb.properties.title or "")
     assert ws["A1"].fill.start_color.rgb.endswith("E800A3")
-    assert ws["B2"].fill.start_color.rgb.endswith("BDD7EE")
     assert ws["B4"].fill.start_color.rgb.endswith("FFFF00")
-    assert ws["C5"].fill.start_color.rgb.endswith("C0C0C0")
+    lec_rgb = ws["B2"].fill.start_color.rgb[-6:]
+    lab_rgb = ws["C5"].fill.start_color.rgb[-6:]
+    assert lec_rgb != lab_rgb
+    def _lum(hx):
+        return 0.2126 * int(hx[0:2], 16) + 0.7152 * int(hx[2:4], 16) + 0.0722 * int(hx[4:6], 16)
+    assert _lum(lab_rgb) > _lum(lec_rgb)
 
 
 def test_session_tokens_bind_college_and_mode():
