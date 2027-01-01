@@ -376,16 +376,17 @@ def verify_admin_credentials(db: Session, password: str) -> bool:
 
 
 def extract_bearer_token(request: Request) -> Optional[str]:
+    from .browser_session import resolve
     auth_header = request.headers.get("Authorization", "")
     if auth_header.startswith("Bearer "):
-        return auth_header[7:].strip()
+        return resolve(request, auth_header[7:].strip())
     path = request.url.path or ""
     if request.method == "GET" and (
         path.startswith("/api/solver/stream/") or path.endswith(("/export/course", "/export/faculty", "/export/lab"))
     ):
         qp_token = request.query_params.get("token", "").strip()
         if qp_token:
-            return qp_token
+            return resolve(request, qp_token)
     return None
 
 

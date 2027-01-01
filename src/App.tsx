@@ -211,8 +211,14 @@ export default function App() {
     navigatePath('/super-admin/login', true);
   }, [navigatePath]);
 
-  const handleLogout = () => {
+  const handleLogout = async () => {
     const token = getSessionToken();
+    try {
+      if (token) await api.authLogout(token);
+    } catch {
+      notify('Logout failed. Reload and retry before leaving this device.', 'error');
+      return;
+    }
     setSessionToken(null);
     clearWorkspaceState();
     setAuth((prev) => ({
@@ -223,11 +229,6 @@ export default function App() {
       authenticated: false,
     }));
     navigatePath('/login', true);
-    if (token) {
-      void api.authLogout(token).catch(() => {
-        // ignore background revoke network errors
-      });
-    }
   };
 
   const handleSwitchMode = async (targetMode: EnvMode, markWelcomeDone = false) => {
@@ -302,7 +303,7 @@ export default function App() {
   };
 
   // Dedicated Super Admin routes (strictly separated from college login & workspace)
-  if (pathname === '/super-admin/login') {
+  if (pathname === '/super-admin/login' && !getSuperAdminToken()) {
     return (
       <SuperAdminLogin
         onSuccess={() => navigatePath('/super-admin', true)}
@@ -323,7 +324,7 @@ export default function App() {
     return <SuperAdminApp onLoggedOut={handleSuperAdminLoggedOut} />;
   }
 
-  if (pathname === '/login' && (!auth || !auth.authenticated || !auth.auth_enabled)) {
+  if (pathname === '/login' && auth && (!auth.authenticated || !auth.auth_enabled)) {
     return (
       <AuthGate
         status={auth || EMPTY_AUTH}

@@ -5,8 +5,6 @@ services:
       POSTGRES_USER: "${POSTGRES_USER:-qs_admin}"
       POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:-qs_local_dev_change_me}"
       POSTGRES_DB: "quantum_master"
-    ports:
-      - "5432:5432"
     volumes:
       - qs_postgres:/var/lib/postgresql/data
     healthcheck:
@@ -22,7 +20,7 @@ services:
       postgres:
         condition: service_healthy
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
     environment:
       PORT: "8000"
       AUTH_ENABLED: "${AUTH_ENABLED:-true}"

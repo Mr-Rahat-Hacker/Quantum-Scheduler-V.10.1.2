@@ -4,10 +4,11 @@ import json
 import math
 from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from pydantic import BaseModel, Field
 from sqlalchemy import or_
 
+from . import browser_session
 from .auth import (
     check_login_rate_limit,
     clear_login_failures,
@@ -285,7 +286,7 @@ def _paginate(items: list, page: int, page_size: int) -> Dict[str, Any]:
 
 # --- Auth Routes ---
 @router.post("/auth/login")
-def super_admin_login(body: SuperAdminLoginPayload, request: Request):
+def super_admin_login(body: SuperAdminLoginPayload, request: Request, response: Response):
     ip = _client_ip(request)
     check_login_rate_limit(f"sa:{ip}")
     try:
@@ -336,7 +337,7 @@ def super_admin_login(body: SuperAdminLoginPayload, request: Request):
             mdb=mdb,
         )
         return {
-            "token": token,
+            "token": browser_session.issue(request, response, token, platform=True),
             "user_id": sa.user_id,
             "full_name": sa.full_name,
             "email": sa.email,
@@ -346,7 +347,8 @@ def super_admin_login(body: SuperAdminLoginPayload, request: Request):
 
 
 @router.post("/auth/logout")
-def super_admin_logout(request: Request):
+def super_admin_logout(request: Request, response: Response):
+    browser_session.clear(request, response, platform=True)
     token = extract_bearer_token(request)
     if token:
         payload = verify_session_token(token)

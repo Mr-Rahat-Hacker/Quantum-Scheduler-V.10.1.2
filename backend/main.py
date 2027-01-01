@@ -8,13 +8,14 @@ import uuid
 from contextlib import asynccontextmanager
 from typing import Any, Dict, List, Optional
 
-from fastapi import Depends, FastAPI, File, HTTPException, Request, UploadFile, status
+from fastapi import Depends, FastAPI, File, HTTPException, Request, Response, UploadFile, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
+from . import browser_session
 from .auth import (
     check_login_rate_limit,
     clear_login_failures,
@@ -163,6 +164,8 @@ def _get_scoped_job(job_id: str, ctx: dict) -> SolverJob:
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
+    from .provisioning import ensure_default_databases
+    ensure_default_databases()
     init_db()
     ensure_mssu_bootstrapped(DATA_DIR)
     yield
@@ -182,6 +185,7 @@ app.add_middleware(
 )
 
 app.include_router(super_admin_router)
+app.post("/api/auth/browser-session")(browser_session.restore)
 
 
 # --- Pydantic Schemas ---
@@ -526,7 +530,7 @@ def auth_status(request: Request):
 
 
 @app.post("/api/auth/setup")
-def auth_setup(body: AuthPasswordPayload):
+def auth_setup(body: AuthPasswordPayload, request: Request, response: Response):
     with open_tenant_session(MSSU_SLUG, "live") as ldb:
         if is_admin_configured(ldb):
             raise HTTPException(
@@ -572,7 +576,7 @@ def auth_setup(body: AuthPasswordPayload):
         mode="live",
     )
     return {
-        "token": token,
+        "token": browser_session.issue(request, response, token),
         "username": "admin",
         "college_slug": MSSU_SLUG,
         "mode": "live",
@@ -591,7 +595,7 @@ def register_college(_body: RegisterCollegePayload):
 
 
 @app.post("/api/auth/login")
-def auth_login(body: AuthPasswordPayload, request: Request):
+def auth_login(body: AuthPasswordPayload, request: Request, response: Response):
     client_ip = request.client.host if request.client else "unknown"
     check_login_rate_limit(f"col:{client_ip}")
 
@@ -726,7 +730,7 @@ def auth_login(body: AuthPasswordPayload, request: Request):
             mdb=mdb,
         )
         return {
-            "token": token,
+            "token": browser_session.issue(request, response, token),
             "username": username,
             "college_slug": slug,
             "college_name": college.name,
@@ -739,7 +743,7 @@ def auth_login(body: AuthPasswordPayload, request: Request):
 
 
 @app.post("/api/auth/change-password")
-def change_password(body: ChangePasswordPayload, request: Request, ctx: dict = Depends(require_admin)):
+def change_password(body: ChangePasswordPayload, request: Request, response: Response, ctx: dict = Depends(require_admin)):
     slug = validate_college_slug(ctx.get("cid", MSSU_SLUG))
     uid = ctx.get("uid")
     username = ctx.get("sub", "admin")
@@ -792,14 +796,15 @@ def change_password(body: ChangePasswordPayload, request: Request, ctx: dict = D
     )
     return {
         "ok": True,
-        "token": token,
+        "token": browser_session.issue(request, response, token),
         "must_change_password": False,
         "has_completed_welcome": has_completed_welcome,
     }
 
 
 @app.post("/api/auth/logout")
-def auth_logout(request: Request):
+def auth_logout(request: Request, response: Response):
+    browser_session.clear(request, response)
     token = extract_bearer_token(request)
     if token:
         payload = verify_session_token(token)
@@ -820,7 +825,7 @@ def auth_logout(request: Request):
 
 # --- Workspace Environment Mode, Demo Reset & Live Onboarding Routes ---
 @app.post("/api/workspace/mode")
-def switch_workspace_mode(body: SwitchModePayload, request: Request, ctx: dict = Depends(require_admin)):
+def switch_workspace_mode(body: SwitchModePayload, request: Request, response: Response, ctx: dict = Depends(require_admin)):
     slug = validate_college_slug(ctx.get("cid", MSSU_SLUG))
     target_mode = validate_env_mode(body.mode)
     username = ctx.get("sub", "admin")
@@ -869,7 +874,7 @@ def switch_workspace_mode(body: SwitchModePayload, request: Request, ctx: dict =
     )
     return {
         "ok": True,
-        "token": new_token,
+        "token": browser_session.issue(request, response, new_token),
         "college_slug": slug,
         "college_name": college_name,
         "is_legacy_mssu": is_legacy_mssu,

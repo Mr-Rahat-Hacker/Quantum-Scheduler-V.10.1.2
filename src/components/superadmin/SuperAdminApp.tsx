@@ -112,15 +112,16 @@ export const SuperAdminApp: React.FC<SuperAdminAppProps> = ({ onLoggedOut }) => 
     };
   }, []);
 
-  const handleLogout = () => {
+  const handleLogout = async () => {
     const token = getSuperAdminToken();
+    try {
+      if (token) await superAdminApi.logout(token);
+    } catch {
+      notify('Logout failed. Reload and retry before leaving this device.', 'error');
+      return;
+    }
     setSuperAdminToken(null);
     onLoggedOutRef.current();
-    if (token) {
-      void superAdminApi.logout(token).catch(() => {
-        // ignore background revoke network errors
-      });
-    }
   };
 
   if (!authReady) {

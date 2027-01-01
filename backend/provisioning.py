@@ -230,3 +230,22 @@ def inspect_college_database(slug: str, mode: str) -> Dict[str, Any]:
             "size_kb": file_size_kb,
             "counts": {},
         }
+
+
+def ensure_default_databases() -> None:
+    """Initialize MSSU live and demo in Compose, including pre-existing volumes."""
+    base = os.environ.get("TENANT_DB_BASE_URL", "").strip()
+    admin = os.environ.get("POSTGRES_ADMIN_URL", "").strip()
+    if not base.startswith(("postgresql://", "postgres://")) or not admin:
+        return
+    import psycopg
+    from psycopg import sql
+    from .tenancy import MSSU_SLUG, get_tenant_db_label
+
+    with psycopg.connect(admin, autocommit=True) as conn:
+        # Serialize concurrent app starts. Closing the connection releases the lock.
+        conn.execute("SELECT pg_advisory_lock(73620101)")
+        for mode in ("live", "demo"):
+            name = get_tenant_db_label(MSSU_SLUG, mode)
+            if not conn.execute("SELECT 1 FROM pg_database WHERE datname = %s", (name,)).fetchone():
+                conn.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(name)))

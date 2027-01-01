@@ -1,3 +1,4 @@
+/// <reference types="vite/client" />
 import type {
   AppSettings,
   AuthStatus,
@@ -16,7 +17,19 @@ import type {
 // Configurable base URL enables reusing this exact SPA inside Tauri desktop shell later
 export const API_BASE = (import.meta.env.VITE_API_BASE as string | undefined)?.replace(/\/$/, '') || '';
 
-// Session tokens stay strictly in JS memory (never written to localStorage/sessionStorage)
+// Same-origin browsers keep only non-secret handles in memory. The signed
+// session stays in an HttpOnly cookie. Other API clients can still use bearer auth.
+const sameOrigin = new URL(API_BASE || '/', window.location.href).origin === window.location.origin;
+
+export async function restoreBrowserSessions() {
+  if (!sameOrigin) return;
+  const handles = await requestWithToken<{college_user: string | null; super_admin: string | null}>(
+    '/api/auth/browser-session', null, { method: 'POST' }
+  );
+  setSessionToken(handles.college_user);
+  setSuperAdminToken(handles.super_admin);
+}
+
 let sessionToken: string | null = null;
 let superAdminToken: string | null = null;
 
@@ -43,6 +56,7 @@ async function requestWithToken<T>(
   timeoutMs = 20000
 ): Promise<T> {
   const headers = new Headers(init.headers);
+  if (sameOrigin) headers.set('X-QS-Session', 'browser');
   if (token) {
     headers.set('Authorization', `Bearer ${token}`);
   }
