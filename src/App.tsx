@@ -13,7 +13,7 @@ import {
   AlertTriangle,
   ArrowRightLeft,
 } from 'lucide-react';
-import { api, setSessionToken } from './api';
+import { api, getSuperAdminToken, setSessionToken } from './api';
 import type {
   AuthStatus,
   EnvMode,
@@ -24,6 +24,8 @@ import type {
   VersionSummary,
 } from './types';
 import { AuthGate } from './components/AuthGate';
+import { SuperAdminLogin } from './components/superadmin/SuperAdminLogin';
+import { SuperAdminApp } from './components/superadmin/SuperAdminApp';
 import { ForcePasswordChangeScreen } from './components/ForcePasswordChangeScreen';
 import { WelcomeScreen } from './components/WelcomeScreen';
 import { OverviewView } from './components/OverviewView';
@@ -67,14 +69,33 @@ const EMPTY_AUTH: AuthStatus = {
   has_completed_welcome: true,
   onboarding_skipped: false,
   demo_initialized: false,
+  demo_enabled: true,
 };
 
 export default function App() {
+  const [pathname, setPathname] = useState<string>(() => window.location.pathname || '/');
   const [auth, setAuth] = useState<AuthStatus | null>(null);
   const [backendError, setBackendError] = useState<string | null>(null);
   const [section, setSection] = useState<NavSection>('overview');
   const [dataTab, setDataTab] = useState<TableName | undefined>(undefined);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+
+  const navigatePath = useCallback((nextPath: string, replace = false) => {
+    if (window.location.pathname !== nextPath) {
+      if (replace) {
+        window.history.replaceState({}, '', nextPath);
+      } else {
+        window.history.pushState({}, '', nextPath);
+      }
+    }
+    setPathname(nextPath);
+  }, []);
+
+  useEffect(() => {
+    const onPop = () => setPathname(window.location.pathname || '/');
+    window.addEventListener('popstate', onPop);
+    return () => window.removeEventListener('popstate', onPop);
+  }, []);
 
   const [precheck, setPrecheck] = useState<PrecheckResult | null>(null);
   const [versions, setVersions] = useState<VersionSummary[]>([]);
@@ -170,6 +191,7 @@ export default function App() {
     }
     setSessionToken(null);
     clearWorkspaceState();
+    navigatePath('/login', true);
     checkAuth();
   };
 
@@ -244,6 +266,28 @@ export default function App() {
     navigate('timetables');
   };
 
+  // Dedicated Super Admin routes (strictly separated from college login & workspace)
+  if (pathname === '/super-admin/login') {
+    return (
+      <SuperAdminLogin
+        onSuccess={() => navigatePath('/super-admin', true)}
+        onBackToCollegeLogin={() => navigatePath('/login')}
+      />
+    );
+  }
+
+  if (pathname.startsWith('/super-admin')) {
+    if (!getSuperAdminToken()) {
+      return (
+        <SuperAdminLogin
+          onSuccess={() => navigatePath('/super-admin', true)}
+          onBackToCollegeLogin={() => navigatePath('/login')}
+        />
+      );
+    }
+    return <SuperAdminApp onLoggedOut={() => navigatePath('/super-admin/login', true)} />;
+  }
+
   if (!auth) {
     return (
       <div className="min-h-screen bg-slate-50 flex items-center justify-center">
@@ -252,15 +296,36 @@ export default function App() {
     );
   }
 
-  if (!auth.authenticated) {
-    return (
-      <AuthGate
-        status={auth}
-        backendError={backendError}
-        onRetry={checkAuth}
-        onAuthenticated={handleAuthenticated}
-      />
-    );
+  if (!auth.authenticated || pathname === '/login') {
+    if (auth.authenticated && pathname === '/login' && !auth.auth_enabled) {
+      // Allow testing explicit /login route even when AUTH_ENABLED=false
+      return (
+        <AuthGate
+          status={auth}
+          backendError={backendError}
+          onRetry={checkAuth}
+          onAuthenticated={async () => {
+            await handleAuthenticated();
+            navigatePath('/', true);
+          }}
+          onNavigateSuperAdmin={() => navigatePath('/super-admin/login')}
+        />
+      );
+    }
+    if (!auth.authenticated) {
+      return (
+        <AuthGate
+          status={auth}
+          backendError={backendError}
+          onRetry={checkAuth}
+          onAuthenticated={async () => {
+            await handleAuthenticated();
+            navigatePath('/', true);
+          }}
+          onNavigateSuperAdmin={() => navigatePath('/super-admin/login')}
+        />
+      );
+    }
   }
 
   if (auth.must_change_password) {
@@ -282,7 +347,8 @@ export default function App() {
     );
   }
 
-  const isDemo = auth.mode === 'demo';
+  const demoEnabled = auth.demo_enabled !== false;
+  const isDemo = auth.mode === 'demo' && demoEnabled;
   const workspaceKey = `${auth.college_slug}:${auth.mode}:${workspaceEpoch}`;
 
   return (
@@ -325,7 +391,9 @@ export default function App() {
         <div className="p-3 border-t border-slate-200 space-y-2">
           <div className="px-3 py-1.5 text-xs text-slate-500">
             <p className="font-semibold text-slate-800 truncate">{auth.college_name}</p>
-            <p className="font-mono text-[11px] text-slate-400 truncate">{auth.college_slug}</p>
+            <p className="font-mono text-[11px] text-slate-400 truncate">
+              {auth.college_slug.toUpperCase()} • {auth.username || 'admin'}
+            </p>
           </div>
           {(auth.auth_enabled || !auth.is_legacy_mssu) && (
             <button
@@ -370,28 +438,30 @@ export default function App() {
               ))}
             </nav>
             <div className="p-3 border-t border-slate-200 space-y-2">
-              <div className="grid grid-cols-2 gap-1 p-1 bg-slate-100 rounded-lg">
-                <button
-                  type="button"
-                  disabled={switchingMode}
-                  onClick={() => handleSwitchMode('demo')}
-                  className={`py-1.5 text-xs font-semibold rounded-md cursor-pointer ${
-                    isDemo ? 'bg-amber-400 text-amber-950' : 'text-slate-600'
-                  }`}
-                >
-                  Demo Mode
-                </button>
-                <button
-                  type="button"
-                  disabled={switchingMode}
-                  onClick={() => handleSwitchMode('live')}
-                  className={`py-1.5 text-xs font-semibold rounded-md cursor-pointer ${
-                    !isDemo ? 'bg-emerald-600 text-white' : 'text-slate-600'
-                  }`}
-                >
-                  Live Mode
-                </button>
-              </div>
+              {demoEnabled && (
+                <div className="grid grid-cols-2 gap-1 p-1 bg-slate-100 rounded-lg">
+                  <button
+                    type="button"
+                    disabled={switchingMode}
+                    onClick={() => handleSwitchMode('demo')}
+                    className={`py-1.5 text-xs font-semibold rounded-md cursor-pointer ${
+                      isDemo ? 'bg-amber-400 text-amber-950' : 'text-slate-600'
+                    }`}
+                  >
+                    Demo Mode
+                  </button>
+                  <button
+                    type="button"
+                    disabled={switchingMode}
+                    onClick={() => handleSwitchMode('live')}
+                    className={`py-1.5 text-xs font-semibold rounded-md cursor-pointer ${
+                      !isDemo ? 'bg-emerald-600 text-white' : 'text-slate-600'
+                    }`}
+                  >
+                    Live Mode
+                  </button>
+                </div>
+              )}
               <button
                 type="button"
                 onClick={handleLogout}
@@ -461,32 +531,34 @@ export default function App() {
 
           <div className="flex items-center gap-2.5 shrink-0">
             {/* Desktop Mode Switcher */}
-            <div className="hidden md:flex items-center gap-1 p-1 bg-slate-100 rounded-lg">
-              <button
-                type="button"
-                disabled={switchingMode}
-                onClick={() => handleSwitchMode('demo')}
-                className={`px-2.5 py-1 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                  isDemo
-                    ? 'bg-amber-400 text-amber-950 shadow-sm'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                Demo Mode
-              </button>
-              <button
-                type="button"
-                disabled={switchingMode}
-                onClick={() => handleSwitchMode('live')}
-                className={`px-2.5 py-1 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                  !isDemo
-                    ? 'bg-emerald-600 text-white shadow-sm'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                Live Mode
-              </button>
-            </div>
+            {demoEnabled && (
+              <div className="hidden md:flex items-center gap-1 p-1 bg-slate-100 rounded-lg">
+                <button
+                  type="button"
+                  disabled={switchingMode}
+                  onClick={() => handleSwitchMode('demo')}
+                  className={`px-2.5 py-1 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    isDemo
+                      ? 'bg-amber-400 text-amber-950 shadow-sm'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Demo Mode
+                </button>
+                <button
+                  type="button"
+                  disabled={switchingMode}
+                  onClick={() => handleSwitchMode('live')}
+                  className={`px-2.5 py-1 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    !isDemo
+                      ? 'bg-emerald-600 text-white shadow-sm'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Live Mode
+                </button>
+              </div>
+            )}
 
             {isDemo && (
               <button

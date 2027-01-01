@@ -1,18 +1,42 @@
 services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: "${POSTGRES_USER:-qs_admin}"
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:-qs_local_dev_change_me}"
+      POSTGRES_DB: "quantum_master"
+    ports:
+      - "5432:5432"
+    volumes:
+      - qs_postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-qs_admin} -d quantum_master"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
   quantum-scheduler:
     build: .
+    depends_on:
+      postgres:
+        condition: service_healthy
     ports:
       - "8000:8000"
     environment:
       PORT: "8000"
-      AUTH_ENABLED: "${AUTH_ENABLED:-false}"
+      AUTH_ENABLED: "${AUTH_ENABLED:-true}"
       ADMIN_PASSWORD: "${ADMIN_PASSWORD:-}"
       SESSION_SECRET: "${SESSION_SECRET:-}"
       DATABASE_URL: "sqlite:////app/storage/quantum_scheduler.db"
-      ALLOWED_ORIGINS: "http://localhost:8000,http://127.0.0.1:8000"
+      MASTER_DATABASE_URL: "postgresql://${POSTGRES_USER:-qs_admin}:${POSTGRES_PASSWORD:-qs_local_dev_change_me}@postgres:5432/quantum_master"
+      TENANT_DB_BASE_URL: "postgresql://${POSTGRES_USER:-qs_admin}:${POSTGRES_PASSWORD:-qs_local_dev_change_me}@postgres:5432"
+      POSTGRES_ADMIN_URL: "postgresql://${POSTGRES_USER:-qs_admin}:${POSTGRES_PASSWORD:-qs_local_dev_change_me}@postgres:5432/postgres"
+      ALLOWED_ORIGINS: "http://localhost:8000,http://127.0.0.1:8000,http://localhost:3000"
     volumes:
       - qs_storage:/app/storage
     restart: unless-stopped
 
 volumes:
+  qs_postgres:
   qs_storage:

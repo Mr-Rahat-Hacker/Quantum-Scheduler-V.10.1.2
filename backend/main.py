@@ -19,6 +19,7 @@ from .auth import (
     check_login_rate_limit,
     clear_login_failures,
     create_session_token,
+    create_tracked_session,
     extract_bearer_token,
     get_env_admin_password,
     hash_password,
@@ -26,6 +27,8 @@ from .auth import (
     is_auth_enabled,
     record_login_failure,
     require_admin,
+    revoke_session_by_jti,
+    verify_active_session,
     verify_password,
     verify_session_token,
 )
@@ -55,17 +58,22 @@ from .db import (
 )
 from .excel_export import build_row_timeline, generate_excel_bytes
 from .solver import solve_timetable_ortools
+from .super_admin_routes import router as super_admin_router
 from .tenancy import (
     College,
     MSSU_SLUG,
     TenantUser,
     ensure_mssu_bootstrapped,
     get_tenant_db_label,
+    is_college_expired,
     open_master_session,
     open_tenant_session,
     reset_college_demo_database,
+    utc_now,
     validate_college_slug,
     validate_env_mode,
+    validate_user_id,
+    write_audit_log,
 )
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -172,6 +180,8 @@ app.add_middleware(
     allow_headers=["Authorization", "Content-Type"],
 )
 
+app.include_router(super_admin_router)
+
 
 # --- Pydantic Schemas ---
 class AuthPasswordPayload(BaseModel):
@@ -275,6 +285,7 @@ def _build_auth_response_for_context(payload: Optional[dict], authenticated: boo
     has_completed_welcome = is_legacy_mssu
     onboarding_skipped = False
     demo_initialized = False
+    demo_enabled = True
 
     with open_master_session() as mdb:
         college = mdb.query(College).filter(College.slug == slug).first()
@@ -284,6 +295,7 @@ def _build_auth_response_for_context(payload: Optional[dict], authenticated: boo
             has_completed_welcome = bool(college.has_completed_welcome)
             onboarding_skipped = bool(college.onboarding_skipped)
             demo_initialized = bool(college.demo_initialized)
+            demo_enabled = bool(college.demo_enabled)
             if authenticated and user_id is not None:
                 user = mdb.query(TenantUser).filter(TenantUser.id == user_id, TenantUser.college_id == college.id).first()
                 if user:
@@ -306,6 +318,7 @@ def _build_auth_response_for_context(payload: Optional[dict], authenticated: boo
         "has_completed_welcome": has_completed_welcome,
         "onboarding_skipped": onboarding_skipped,
         "demo_initialized": demo_initialized,
+        "demo_enabled": demo_enabled,
     }
 
 
@@ -448,9 +461,14 @@ def health_check():
 
 @app.get("/api/workspace/colleges")
 def list_colleges():
-    """Return non-sensitive college directory (slug + name) for login selection."""
+    """Return minimal non-sensitive active college directory (slug + name) for login selection."""
     with open_master_session() as mdb:
-        rows = mdb.query(College).order_by(College.is_legacy_mssu.desc(), College.name.asc()).all()
+        rows = (
+            mdb.query(College)
+            .filter(College.status == "Active")
+            .order_by(College.is_legacy_mssu.desc(), College.name.asc())
+            .all()
+        )
         return [
             {
                 "slug": c.slug,
@@ -458,6 +476,7 @@ def list_colleges():
                 "is_legacy_mssu": bool(c.is_legacy_mssu),
             }
             for c in rows
+            if not is_college_expired(c)
         ]
 
 
@@ -466,7 +485,9 @@ def list_colleges():
 def auth_status(request: Request):
     enabled = is_auth_enabled()
     token = extract_bearer_token(request)
-    payload = verify_session_token(token or "")
+    payload = verify_active_session(token or "") if token else None
+    if payload and payload.get("stype") == "super_admin":
+        payload = None
 
     with open_tenant_session(MSSU_SLUG, "live") as ldb:
         mssu_configured = is_admin_configured(ldb)
@@ -477,8 +498,8 @@ def auth_status(request: Request):
     if payload is not None:
         return _build_auth_response_for_context(payload, authenticated=True, configured=configured)
 
-    if not enabled:
-        # Testing fallback opens existing MSSU directly in Live Mode
+    if not enabled and not token:
+        # Testing fallback opens existing MSSU directly in Live Mode when no token is attached
         return _build_auth_response_for_context(
             {"sub": "admin", "cid": MSSU_SLUG, "mode": "live", "uid": None, "role": "admin"},
             authenticated=True,
@@ -526,7 +547,14 @@ def auth_setup(body: AuthPasswordPayload):
                 mdb.commit()
                 user_id = existing_user.id
 
-    token = create_session_token("admin", college_slug=MSSU_SLUG, mode="live", user_id=user_id, role="admin")
+    token = create_tracked_session(
+        username="admin",
+        subject_type="college_user",
+        user_id=user_id,
+        role="admin",
+        college_slug=MSSU_SLUG,
+        mode="live",
+    )
     return {
         "token": token,
         "username": "admin",
@@ -538,93 +566,86 @@ def auth_setup(body: AuthPasswordPayload):
 
 
 @app.post("/api/auth/register-college")
-def register_college(body: RegisterCollegePayload):
-    """Create a newly registered college with a separate Live DB and lazy Demo DB.
-
-    The new admin starts with must_change_password=True and has_completed_welcome=False
-    to demonstrate the full mandatory password change -> Welcome Screen onboarding flow.
-    """
-    try:
-        slug = validate_college_slug(body.college_slug)
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
-
-    uname = body.username.strip().lower() or "admin"
-    cname = body.college_name.strip()
-
-    with open_master_session() as mdb:
-        if mdb.query(College).filter(College.slug == slug).first():
-            raise HTTPException(status_code=409, detail=f"College code '{slug}' is already registered.")
-        college = College(
-            slug=slug,
-            name=cname,
-            is_legacy_mssu=False,
-            has_completed_welcome=False,
-            onboarding_skipped=False,
-            onboarding_settings_done=False,
-            onboarding_availability_done=False,
-            default_mode="live",
-            demo_initialized=False,  # Lazy: demo DB created ONLY on first use
-        )
-        mdb.add(college)
-        mdb.flush()
-        user = TenantUser(
-            college_id=college.id,
-            username=uname,
-            password_hash=hash_password(body.temp_password),
-            role="admin",
-            must_change_password=True,
-            is_active=True,
-        )
-        mdb.add(user)
-        mdb.commit()
-        mdb.refresh(user)
-        user_id = user.id
-
-    # Initialize empty Live DB only (Demo DB stays lazy until first use)
-    with open_tenant_session(slug, "live") as _ldb:
-        pass
-
-    token = create_session_token(uname, college_slug=slug, mode="live", user_id=user_id, role="admin")
-    return {
-        "token": token,
-        "username": uname,
-        "college_slug": slug,
-        "college_name": cname,
-        "mode": "live",
-        "must_change_password": True,
-        "has_completed_welcome": False,
-    }
+def register_college(_body: RegisterCollegePayload):
+    """Public college self-registration is disabled. Only the platform Super Admin can provision colleges."""
+    raise HTTPException(
+        status_code=status.HTTP_403_FORBIDDEN,
+        detail="Public college registration is disabled. Contact the platform Super Admin to create your college workspace.",
+    )
 
 
 @app.post("/api/auth/login")
 def auth_login(body: AuthPasswordPayload, request: Request):
     client_ip = request.client.host if request.client else "unknown"
-    check_login_rate_limit(client_ip)
+    check_login_rate_limit(f"col:{client_ip}")
 
     try:
         slug = validate_college_slug(body.college_slug or MSSU_SLUG)
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
-    username = (body.username or "admin").strip().lower()
+        username = validate_user_id(body.username or "admin")
+    except ValueError:
+        record_login_failure(f"col:{client_ip}")
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid college code, User ID, or password.")
 
     with open_master_session() as mdb:
         college = mdb.query(College).filter(College.slug == slug).first()
+        if not college:
+            record_login_failure(f"col:{client_ip}")
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Invalid college code, User ID, or password.",
+            )
+
+        if (college.status or "Active") != "Active":
+            write_audit_log(
+                "college_user.login_blocked_inactive",
+                actor_type="college_user",
+                actor_label=username,
+                college_slug=slug,
+                status="warning",
+                details={"reason": "college_inactive"},
+                ip_address=client_ip,
+                mdb=mdb,
+            )
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="This college account is currently inactive. Please contact the platform Super Admin.",
+            )
+
+        if is_college_expired(college):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="This college's access period has expired. Please contact the platform Super Admin.",
+            )
+
+        if (college.provisioning_status or "Ready") != "Ready":
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="This college workspace is still being provisioned. Please try again shortly.",
+            )
+
         user = (
             mdb.query(TenantUser)
             .filter(
                 TenantUser.college_id == college.id,
                 TenantUser.username == username,
-                TenantUser.is_active.is_(True),
             )
             .first()
-            if college
-            else None
         )
+
+        if user and user.is_locked:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Your account is locked. Please contact the platform Super Admin.",
+            )
+        if user and not user.is_active:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Your account has been deactivated. Please contact the platform Super Admin.",
+            )
 
         valid = False
         must_change_pw = False
-        has_completed_welcome = bool(college.has_completed_welcome) if college else False
+        has_completed_welcome = bool(college.has_completed_welcome)
         user_id = user.id if user else None
         role = user.role if user else "admin"
 
@@ -634,37 +655,75 @@ def auth_login(body: AuthPasswordPayload, request: Request):
         elif user and verify_password(body.password, user.password_hash):
             valid = True
             must_change_pw = bool(user.must_change_password)
-        elif slug == MSSU_SLUG:
+        elif slug == MSSU_SLUG and user is None:
             with open_tenant_session(MSSU_SLUG, "live") as ldb:
                 account = ldb.query(AdminAccount).filter(AdminAccount.id == 1).first()
                 if account and verify_password(body.password, account.password_hash):
                     valid = True
 
         if not valid:
-            record_login_failure(client_ip)
+            record_login_failure(f"col:{client_ip}")
+            write_audit_log(
+                "college_user.login_failed",
+                actor_type="college_user",
+                actor_label=username,
+                college_slug=slug,
+                status="failed",
+                details={"reason": "invalid_credentials"},
+                ip_address=client_ip,
+                mdb=mdb,
+            )
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="Invalid college code, username, or password.",
+                detail="Invalid college code, User ID, or password.",
             )
+
+        now = utc_now()
+        college.last_login_at = now
+        if user:
+            user.last_login_at = now
+        mdb.commit()
 
         # MSSU always opens directly in Live Mode with original data preserved
         initial_mode = "live"
-        clear_login_failures(client_ip)
-        token = create_session_token(username, college_slug=slug, mode=initial_mode, user_id=user_id, role=role)
+        clear_login_failures(f"col:{client_ip}")
+        token = create_tracked_session(
+            username=username,
+            subject_type="college_user",
+            user_id=user_id,
+            role=role,
+            college_slug=slug,
+            mode=initial_mode,
+            ip_address=client_ip,
+            user_agent=request.headers.get("User-Agent", ""),
+        )
+        write_audit_log(
+            "college_user.login_success",
+            actor_type="college_user",
+            actor_id=user_id,
+            actor_label=username,
+            college_slug=slug,
+            target_type="college",
+            target_id=slug,
+            details={"role": role},
+            ip_address=client_ip,
+            mdb=mdb,
+        )
         return {
             "token": token,
             "username": username,
             "college_slug": slug,
-            "college_name": college.name if college else slug.upper(),
-            "is_legacy_mssu": bool(college.is_legacy_mssu) if college else (slug == MSSU_SLUG),
+            "college_name": college.name,
+            "is_legacy_mssu": bool(college.is_legacy_mssu),
             "mode": initial_mode,
+            "demo_enabled": bool(college.demo_enabled),
             "must_change_password": must_change_pw,
             "has_completed_welcome": has_completed_welcome,
         }
 
 
 @app.post("/api/auth/change-password")
-def change_password(body: ChangePasswordPayload, ctx: dict = Depends(require_admin)):
+def change_password(body: ChangePasswordPayload, request: Request, ctx: dict = Depends(require_admin)):
     slug = validate_college_slug(ctx.get("cid", MSSU_SLUG))
     uid = ctx.get("uid")
     username = ctx.get("sub", "admin")
@@ -682,8 +741,8 @@ def change_password(body: ChangePasswordPayload, ctx: dict = Depends(require_adm
         if not user:
             raise HTTPException(404, "Admin user record not found.")
 
-        if not user.must_change_password and body.current_password:
-            if not verify_password(body.current_password, user.password_hash):
+        if not user.must_change_password:
+            if not body.current_password or not verify_password(body.current_password, user.password_hash):
                 raise HTTPException(status_code=400, detail="Current password is incorrect.")
 
         user.password_hash = hash_password(body.new_password)
@@ -692,8 +751,29 @@ def change_password(body: ChangePasswordPayload, ctx: dict = Depends(require_adm
         user_id = user.id
         role = user.role or "admin"
         has_completed_welcome = bool(college.has_completed_welcome)
+        write_audit_log(
+            "college_user.password_changed",
+            actor_type="college_user",
+            actor_id=user_id,
+            actor_label=username,
+            college_slug=slug,
+            target_type="user",
+            target_id=str(user_id),
+            ip_address=request.client.host if request.client else "",
+            mdb=mdb,
+        )
 
-    token = create_session_token(username, college_slug=slug, mode=mode, user_id=user_id, role=role)
+    revoke_session_by_jti(ctx.get("jti"))
+    token = create_tracked_session(
+        username=username,
+        subject_type="college_user",
+        user_id=user_id,
+        role=role,
+        college_slug=slug,
+        mode=mode,
+        ip_address=request.client.host if request.client else "",
+        user_agent=request.headers.get("User-Agent", ""),
+    )
     return {
         "ok": True,
         "token": token,
@@ -703,18 +783,38 @@ def change_password(body: ChangePasswordPayload, ctx: dict = Depends(require_adm
 
 
 @app.post("/api/auth/logout")
-def auth_logout():
+def auth_logout(request: Request):
+    token = extract_bearer_token(request)
+    if token:
+        payload = verify_session_token(token)
+        if payload and payload.get("jti"):
+            revoke_session_by_jti(payload["jti"])
+            write_audit_log(
+                "college_user.logout",
+                actor_type="college_user",
+                actor_id=payload.get("uid"),
+                actor_label=payload.get("sub", ""),
+                college_slug=payload.get("cid"),
+                ip_address=request.client.host if request.client else "",
+            )
     return {"ok": True}
 
 
 # --- Workspace Environment Mode, Demo Reset & Live Onboarding Routes ---
 @app.post("/api/workspace/mode")
-def switch_workspace_mode(body: SwitchModePayload, ctx: dict = Depends(require_admin)):
+def switch_workspace_mode(body: SwitchModePayload, request: Request, ctx: dict = Depends(require_admin)):
     slug = validate_college_slug(ctx.get("cid", MSSU_SLUG))
     target_mode = validate_env_mode(body.mode)
     username = ctx.get("sub", "admin")
     uid = ctx.get("uid")
     role = ctx.get("role", "admin")
+
+    with open_master_session() as mdb:
+        college = mdb.query(College).filter(College.slug == slug).first()
+        if not college:
+            raise HTTPException(404, "College not found.")
+        if target_mode == "demo" and not college.demo_enabled:
+            raise HTTPException(403, "Demo Mode is disabled for this college by the platform Super Admin.")
 
     # Lazily create & seed demo DB when entering demo mode for the first time
     if target_mode == "demo":
@@ -738,7 +838,17 @@ def switch_workspace_mode(body: SwitchModePayload, ctx: dict = Depends(require_a
         onboarding_skipped = bool(college.onboarding_skipped)
         demo_initialized = bool(college.demo_initialized)
 
-    new_token = create_session_token(username, college_slug=slug, mode=target_mode, user_id=uid, role=role)
+    revoke_session_by_jti(ctx.get("jti"))
+    new_token = create_tracked_session(
+        username=username,
+        subject_type="college_user",
+        user_id=uid,
+        role=role,
+        college_slug=slug,
+        mode=target_mode,
+        ip_address=request.client.host if request.client else "",
+        user_agent=request.headers.get("User-Agent", ""),
+    )
     return {
         "ok": True,
         "token": new_token,

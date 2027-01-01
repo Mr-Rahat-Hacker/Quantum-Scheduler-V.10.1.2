@@ -26,6 +26,7 @@ export interface AuthStatus {
   has_completed_welcome: boolean;
   onboarding_skipped: boolean;
   demo_initialized: boolean;
+  demo_enabled?: boolean;
 }
 
 export interface OnboardingStep {

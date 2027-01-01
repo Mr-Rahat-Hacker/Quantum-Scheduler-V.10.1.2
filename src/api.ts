@@ -16,8 +16,9 @@ import type {
 // Configurable base URL enables reusing this exact SPA inside Tauri desktop shell later
 export const API_BASE = (import.meta.env.VITE_API_BASE as string | undefined)?.replace(/\/$/, '') || '';
 
-// Session token stays strictly in JS memory (never written to localStorage/sessionStorage)
+// Session tokens stay strictly in JS memory (never written to localStorage/sessionStorage)
 let sessionToken: string | null = null;
+let superAdminToken: string | null = null;
 
 export function setSessionToken(token: string | null) {
   sessionToken = token;
@@ -27,10 +28,18 @@ export function getSessionToken(): string | null {
   return sessionToken;
 }
 
-async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+export function setSuperAdminToken(token: string | null) {
+  superAdminToken = token;
+}
+
+export function getSuperAdminToken(): string | null {
+  return superAdminToken;
+}
+
+async function requestWithToken<T>(path: string, token: string | null, init: RequestInit = {}): Promise<T> {
   const headers = new Headers(init.headers);
-  if (sessionToken) {
-    headers.set('Authorization', `Bearer ${sessionToken}`);
+  if (token) {
+    headers.set('Authorization', `Bearer ${token}`);
   }
   if (init.body && !(init.body instanceof FormData) && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json');
@@ -49,6 +58,9 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   return res.json() as Promise<T>;
 }
 
+const request = <T>(path: string, init: RequestInit = {}) => requestWithToken<T>(path, sessionToken, init);
+const saRequest = <T>(path: string, init: RequestInit = {}) => requestWithToken<T>(path, superAdminToken, init);
+
 export const api = {
   authStatus: () => request<AuthStatus>('/api/auth/status'),
   listColleges: () => request<CollegeSummary[]>('/api/workspace/colleges'),
@@ -65,29 +77,12 @@ export const api = {
       college_name: string;
       is_legacy_mssu: boolean;
       mode: EnvMode;
+      demo_enabled?: boolean;
       must_change_password: boolean;
       has_completed_welcome: boolean;
     }>('/api/auth/login', {
       method: 'POST',
       body: JSON.stringify({ password, college_slug: collegeSlug, username }),
-    }),
-  registerCollege: (payload: {
-    college_name: string;
-    college_slug: string;
-    username: string;
-    temp_password: string;
-  }) =>
-    request<{
-      token: string;
-      username: string;
-      college_slug: string;
-      college_name: string;
-      mode: EnvMode;
-      must_change_password: boolean;
-      has_completed_welcome: boolean;
-    }>('/api/auth/register-college', {
-      method: 'POST',
-      body: JSON.stringify(payload),
     }),
   changePassword: (payload: { current_password?: string; new_password: string }) =>
     request<{ ok: boolean; token: string; must_change_password: boolean; has_completed_welcome: boolean }>(
@@ -234,4 +229,318 @@ export const api = {
 
   exportExcelUrl: (versionId: number, kind: 'course' | 'faculty' | 'lab') =>
     `${API_BASE}/api/versions/${versionId}/export/${kind}?token=${encodeURIComponent(sessionToken || '')}`,
+};
+
+export interface SuperAdminLoginResp {
+  token: string;
+  user_id: string;
+  full_name: string;
+  email: string;
+  role: 'super_admin';
+  last_login_at: string | null;
+}
+
+export interface CredentialsCardData {
+  college_name: string;
+  college_code: string;
+  user_id: string;
+  temporary_password: string;
+  login_path: string;
+  force_password_change: boolean;
+}
+
+export interface ManagedCollege {
+  id: number;
+  slug: string;
+  code: string;
+  name: string;
+  university_name: string;
+  address: string;
+  city: string;
+  state: string;
+  email: string;
+  mobile_number: string;
+  contact_person: string;
+  status: 'Active' | 'Inactive';
+  is_expired: boolean;
+  provisioning_status: 'Ready' | 'Pending' | 'Failed';
+  provisioning_error: string | null;
+  db_name: string;
+  db_role_name: string;
+  demo_enabled: boolean;
+  demo_initialized: boolean;
+  access_expiry_date: string | null;
+  is_legacy_mssu: boolean;
+  primary_admin: {
+    id: number;
+    user_id: string;
+    full_name: string;
+    email: string;
+    is_active: boolean;
+    is_locked: boolean;
+  } | null;
+  admin_count: number;
+  user_count: number;
+  created_at: string | null;
+  last_login_at: string | null;
+}
+
+export interface ManagedUser {
+  id: number;
+  college_id: number;
+  college_slug: string;
+  college_code: string;
+  college_name: string;
+  college_status: string;
+  user_id: string;
+  full_name: string;
+  email: string;
+  mobile_number: string;
+  role: 'college_admin' | 'admin' | 'user';
+  must_change_password: boolean;
+  is_active: boolean;
+  is_locked: boolean;
+  created_at: string | null;
+  last_login_at: string | null;
+}
+
+export interface AuditLogRow {
+  id: number;
+  actor_type: string;
+  actor_label: string;
+  college_slug: string | null;
+  action: string;
+  target_type: string;
+  target_id: string;
+  status: string;
+  details: Record<string, unknown>;
+  ip_address: string;
+  created_at: string | null;
+}
+
+export interface DatabaseRow {
+  college_slug: string;
+  college_code: string;
+  college_name: string;
+  college_status: string;
+  provisioning_status: string;
+  provisioning_error?: string | null;
+  mode: 'live' | 'demo';
+  db_name: string;
+  db_role: string;
+  engine: string;
+  status: string;
+  connected: boolean;
+  size_kb: number | null;
+  counts: Record<string, number>;
+  is_legacy_mssu: boolean;
+  error?: string;
+}
+
+export interface ActiveSessionRow {
+  id: number;
+  subject_type: string;
+  user_label: string;
+  college_slug: string | null;
+  role: string;
+  mode: string;
+  ip_address: string;
+  created_at: string | null;
+  last_seen_at: string | null;
+  expires_at: string | null;
+}
+
+export interface PlatformSettingsData {
+  platform_name: string;
+  support_email: string;
+  default_session_hours: number;
+  allow_demo_by_default: boolean;
+  password_min_length: number;
+  max_failed_logins: number;
+  lockout_seconds: number;
+  maintenance_mode: boolean;
+  updated_at?: string | null;
+  database_engine?: string;
+}
+
+export interface Paginated<T> {
+  items: T[];
+  total: number;
+  page: number;
+  page_size: number;
+  total_pages: number;
+}
+
+export interface SuperAdminDashboardData {
+  stats: {
+    total_colleges: number;
+    active_colleges: number;
+    inactive_colleges: number;
+    total_college_admins: number;
+    total_users: number;
+    active_sessions: number;
+  };
+  database_summary: {
+    engine: string;
+    ready_databases: number;
+    failed_databases: number;
+    demo_enabled_colleges: number;
+  };
+  recent_logs: AuditLogRow[];
+}
+
+export const superAdminApi = {
+  login: (userId: string, password: string) =>
+    saRequest<SuperAdminLoginResp>('/api/super-admin/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ user_id: userId, password }),
+    }),
+  logout: () => saRequest<{ ok: boolean }>('/api/super-admin/auth/logout', { method: 'POST' }),
+  me: () =>
+    saRequest<{
+      id: number;
+      user_id: string;
+      full_name: string;
+      email: string;
+      role: string;
+      last_login_at: string | null;
+      created_at: string | null;
+    }>('/api/super-admin/auth/me'),
+  updateProfile: (fullName: string, email: string) =>
+    saRequest<{ id: number; user_id: string; full_name: string; email: string; last_login_at: string | null }>(
+      '/api/super-admin/profile',
+      { method: 'PUT', body: JSON.stringify({ full_name: fullName, email }) }
+    ),
+  changePassword: (currentPassword: string, newPassword: string) =>
+    saRequest<{ ok: boolean }>('/api/super-admin/profile/change-password', {
+      method: 'POST',
+      body: JSON.stringify({ current_password: currentPassword, new_password: newPassword }),
+    }),
+  dashboard: () => saRequest<SuperAdminDashboardData>('/api/super-admin/dashboard'),
+  generatePassword: (length = 14) =>
+    saRequest<{ password: string }>('/api/super-admin/utils/generate-password', {
+      method: 'POST',
+      body: JSON.stringify({ length }),
+    }),
+
+  listColleges: (params: { search?: string; status_filter?: string; page?: number; page_size?: number } = {}) => {
+    const qs = new URLSearchParams();
+    if (params.search) qs.set('search', params.search);
+    if (params.status_filter) qs.set('status_filter', params.status_filter);
+    qs.set('page', String(params.page || 1));
+    qs.set('page_size', String(params.page_size || 10));
+    return saRequest<Paginated<ManagedCollege>>(`/api/super-admin/colleges?${qs.toString()}`);
+  },
+  getCollege: (slug: string) =>
+    saRequest<ManagedCollege & { users: ManagedUser[]; databases: { live: DatabaseRow; demo: DatabaseRow | null } }>(
+      `/api/super-admin/colleges/${encodeURIComponent(slug)}`
+    ),
+  createCollege: (payload: Record<string, unknown>) =>
+    saRequest<{ ok: boolean; college: Record<string, unknown>; credentials: CredentialsCardData }>(
+      '/api/super-admin/colleges',
+      { method: 'POST', body: JSON.stringify(payload) }
+    ),
+  updateCollege: (slug: string, payload: Record<string, unknown>) =>
+    saRequest<ManagedCollege>(`/api/super-admin/colleges/${encodeURIComponent(slug)}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+  setCollegeStatus: (slug: string, status: 'Active' | 'Inactive') =>
+    saRequest<{ ok: boolean; status: string; revoked_sessions: number }>(
+      `/api/super-admin/colleges/${encodeURIComponent(slug)}/status`,
+      { method: 'POST', body: JSON.stringify({ status }) }
+    ),
+  retryProvision: (slug: string) =>
+    saRequest<{ ok: boolean; summary: Record<string, unknown> }>(
+      `/api/super-admin/colleges/${encodeURIComponent(slug)}/retry-provision`,
+      { method: 'POST' }
+    ),
+  createCollegeAdmin: (slug: string, payload: Record<string, unknown>) =>
+    saRequest<{ ok: boolean; user: ManagedUser; credentials: CredentialsCardData }>(
+      `/api/super-admin/colleges/${encodeURIComponent(slug)}/admins`,
+      { method: 'POST', body: JSON.stringify(payload) }
+    ),
+  testCollegeDb: (slug: string) =>
+    saRequest<{ live: DatabaseRow; demo: DatabaseRow | null }>(
+      `/api/super-admin/colleges/${encodeURIComponent(slug)}/test-db`,
+      { method: 'POST' }
+    ),
+
+  listUsers: (
+    params: { search?: string; college_slug?: string; role?: string; status_filter?: string; page?: number; page_size?: number } = {}
+  ) => {
+    const qs = new URLSearchParams();
+    if (params.search) qs.set('search', params.search);
+    if (params.college_slug) qs.set('college_slug', params.college_slug);
+    if (params.role) qs.set('role', params.role);
+    if (params.status_filter) qs.set('status_filter', params.status_filter);
+    qs.set('page', String(params.page || 1));
+    qs.set('page_size', String(params.page_size || 12));
+    return saRequest<Paginated<ManagedUser>>(`/api/super-admin/users?${qs.toString()}`);
+  },
+  createUser: (payload: Record<string, unknown>) =>
+    saRequest<{ ok: boolean; user: ManagedUser; credentials: CredentialsCardData }>('/api/super-admin/users', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  updateUser: (userId: number, payload: Record<string, unknown>) =>
+    saRequest<ManagedUser>(`/api/super-admin/users/${userId}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+  resetUserPassword: (userId: number, tempPassword?: string, forcePasswordChange = true) =>
+    saRequest<{ ok: boolean; credentials: CredentialsCardData; revoked_sessions: number }>(
+      `/api/super-admin/users/${userId}/reset-password`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ temp_password: tempPassword || undefined, force_password_change: forcePasswordChange }),
+      }
+    ),
+  lockUser: (userId: number, locked: boolean) =>
+    saRequest<{ ok: boolean; is_locked: boolean; revoked_sessions: number }>(
+      `/api/super-admin/users/${userId}/lock`,
+      { method: 'POST', body: JSON.stringify({ value: locked }) }
+    ),
+  setUserStatus: (userId: number, active: boolean) =>
+    saRequest<{ ok: boolean; is_active: boolean; revoked_sessions: number }>(
+      `/api/super-admin/users/${userId}/status`,
+      { method: 'POST', body: JSON.stringify({ value: active }) }
+    ),
+  revokeUserSessions: (userId: number) =>
+    saRequest<{ ok: boolean; revoked_sessions: number }>(`/api/super-admin/users/${userId}/revoke-sessions`, {
+      method: 'POST',
+    }),
+
+  listDatabases: () => saRequest<{ engine: string; databases: DatabaseRow[] }>('/api/super-admin/databases'),
+  verifyDatabase: (slug: string) =>
+    saRequest<{ live: DatabaseRow; demo: DatabaseRow | null }>(
+      `/api/super-admin/databases/${encodeURIComponent(slug)}/verify`,
+      { method: 'POST' }
+    ),
+  resetCollegeDemo: (slug: string) =>
+    saRequest<{ ok: boolean; college_slug: string; summary: Record<string, number> }>(
+      `/api/super-admin/databases/${encodeURIComponent(slug)}/reset-demo`,
+      { method: 'POST' }
+    ),
+
+  listSessions: () => saRequest<{ items: ActiveSessionRow[]; total: number }>('/api/super-admin/sessions'),
+  revokeSession: (sessionId: number) =>
+    saRequest<{ ok: boolean }>(`/api/super-admin/sessions/${sessionId}/revoke`, { method: 'POST' }),
+
+  listLogs: (params: { search?: string; college_slug?: string; action?: string; page?: number; page_size?: number } = {}) => {
+    const qs = new URLSearchParams();
+    if (params.search) qs.set('search', params.search);
+    if (params.college_slug) qs.set('college_slug', params.college_slug);
+    if (params.action) qs.set('action', params.action);
+    qs.set('page', String(params.page || 1));
+    qs.set('page_size', String(params.page_size || 20));
+    return saRequest<Paginated<AuditLogRow>>(`/api/super-admin/logs?${qs.toString()}`);
+  },
+
+  getSettings: () => saRequest<PlatformSettingsData>('/api/super-admin/settings'),
+  saveSettings: (payload: PlatformSettingsData) =>
+    saRequest<PlatformSettingsData & { ok: boolean }>('/api/super-admin/settings', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
 };
