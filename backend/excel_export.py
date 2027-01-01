@@ -70,7 +70,7 @@ def build_row_timeline(settings: Dict[str, Any]) -> List[Dict[str, Any]]:
     return rows
 
 
-def _apply_formatting(ws) -> None:
+def _apply_formatting(ws, print_title: str = "", is_demo: bool = False) -> None:
     # Header row
     for cell in ws[1]:
         cell.fill = HEADER_FILL
@@ -93,21 +93,35 @@ def _apply_formatting(ws) -> None:
             elif "[Lecture]" in text:
                 cell.fill = LECTURE_FILL
 
-    # Auto-adjust column widths
+    # Auto-adjust column widths (compact & readable on single landscape page)
     for col_idx in range(1, ws.max_column + 1):
         col_letter = get_column_letter(col_idx)
-        max_len = 14
+        max_len = 22 if col_idx == 1 else 14
         for row_idx in range(1, ws.max_row + 1):
             val = ws.cell(row=row_idx, column=col_idx).value
             if val is not None:
                 for line in str(val).split("\n"):
                     if len(line) > max_len:
                         max_len = len(line)
-        ws.column_dimensions[col_letter].width = min(max_len + 4, 48)
+        cap = 34 if col_idx == 1 else 44
+        ws.column_dimensions[col_letter].width = min(max_len + 4, cap)
 
-    # Row height matching legacy output
-    for row_idx in range(1, ws.max_row + 1):
-        ws.row_dimensions[row_idx].height = 45
+    # Row heights matching legacy output (extra headroom only when A1 wraps multiple lines)
+    a1_lines = len(str(ws["A1"].value or "").split("\n"))
+    ws.row_dimensions[1].height = max(42, min(64, 20 + a1_lines * 14))
+    for row_idx in range(2, ws.max_row + 1):
+        ws.row_dimensions[row_idx].height = 44
+
+    # Landscape single-page print setup + header with Batch/Entity Name
+    ws.page_setup.orientation = ws.ORIENTATION_LANDSCAPE
+    ws.page_setup.fitToWidth = 1
+    ws.page_setup.fitToHeight = 1
+    ws.sheet_properties.pageSetUpPr.fitToPage = True
+    if print_title:
+        safe_print_title = print_title.replace("&", "&&")
+        ws.oddHeader.left.text = f"&B{safe_print_title}"
+    if is_demo:
+        ws.oddHeader.right.text = "&BDEMO"
 
 
 def generate_excel_bytes(
@@ -119,8 +133,9 @@ def generate_excel_bytes(
 ) -> bytes:
     """Build a color-formatted .xlsx workbook in memory for course, faculty, or lab view.
 
-    When is_demo=True, labels the workbook clearly as DEMO in metadata and the top-left
-    header cell without altering any legacy colors, borders, row heights, or body coordinates.
+    Always places the batch/course name (or faculty/lab label) in the top-left A1 header
+    cell and print header of every sheet without altering Row 1/Row 2+ coordinates or
+    legacy colors. When is_demo=True, also labels sheets and metadata as DEMO.
     """
     active_days, _ = compute_active_days(settings)
     timeline = build_row_timeline(settings)
@@ -137,25 +152,41 @@ def generate_excel_bytes(
         wb.properties.title = f"DEMO - {kind.title()} Timetable"
         wb.properties.subject = "Quantum Scheduler Demo Sample Data"
         wb.properties.keywords = "DEMO, sample, timetable"
+    else:
+        wb.properties.title = f"{kind.title()} Timetable"
+        wb.properties.subject = "Quantum Scheduler Timetable"
 
     # Remove default blank sheet once we add real ones
     default_ws = wb.active
     used_names = set()
 
     if kind == "course":
-        sheet_entities = [(c["course_id"], f"C_{c['course_name']}") for c in entities.get("courses", [])]
+        sheet_entities = [
+            (c["course_id"], f"C_{c['course_name']}", c["course_name"], f"Batch: {c['course_name']}")
+            for c in entities.get("courses", [])
+        ]
     elif kind == "faculty":
-        sheet_entities = [(f["faculty_id"], f"F_{f['faculty_name']}") for f in entities.get("faculty", [])]
+        sheet_entities = [
+            (
+                f["faculty_id"],
+                f"F_{f['faculty_name']}",
+                f"{f['faculty_name']} ({f['faculty_id']})",
+                f"Faculty: {f['faculty_name']} ({f['faculty_id']})",
+            )
+            for f in entities.get("faculty", [])
+        ]
     elif kind == "lab":
-        sheet_entities = [(l["lab_id"], f"Lab_{l['lab_id']}") for l in entities.get("labs", [])]
+        sheet_entities = [
+            (l["lab_id"], f"Lab_{l['lab_id']}", f"Lab {l['lab_id']}", f"Lab: {l['lab_id']}")
+            for l in entities.get("labs", [])
+        ]
     else:
         raise ValueError(f"Unsupported export kind '{kind}'.")
 
-    corner_header = "DEMO" if is_demo else ""
-
-    for entity_id, raw_sheet_name in sheet_entities:
+    for entity_id, raw_sheet_name, entity_header, print_title in sheet_entities:
         ws = wb.create_sheet(title=sanitize_sheet_name(raw_sheet_name, used_names))
-        ws.append([corner_header] + active_days)
+        corner_text = f"DEMO\n{entity_header}" if is_demo else entity_header
+        ws.append([_safe_excel_text(corner_text)] + active_days)
 
         grid: Dict[tuple, str] = {}
         for a in assignments:
@@ -190,7 +221,7 @@ def generate_excel_bytes(
                 s_idx = row_item["slot_index"]
                 ws.append([_safe_excel_text(row_item["label"])] + [grid.get((s_idx, d_idx), "") for d_idx in range(len(active_days))])
 
-        _apply_formatting(ws)
+        _apply_formatting(ws, print_title=print_title, is_demo=is_demo)
 
     if len(wb.worksheets) > 1 and default_ws in wb.worksheets:
         wb.remove(default_ws)

@@ -207,6 +207,13 @@ export const TimetablePreviewView: React.FC<TimetablePreviewViewProps> = ({
     handleDropTarget(selectedMoveId, dayIdx, slotIdx);
   };
 
+  const activeEntityLabel = useMemo(() => {
+    const found = entityOptions.find((o) => o.id === entityId);
+    return found?.label ?? entityId;
+  }, [entityOptions, entityId]);
+
+  const activeEntityTag = viewKind === 'course' ? 'Batch' : viewKind === 'faculty' ? 'Faculty' : 'Lab';
+
   if (versions.length === 0) {
     return (
       <div className="bg-white border border-slate-200 rounded-xl p-10 text-center space-y-2">
@@ -219,70 +226,34 @@ export const TimetablePreviewView: React.FC<TimetablePreviewViewProps> = ({
   }
 
   return (
-    <div className="space-y-5">
-      <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
-        <div>
-          <h2 className="text-2xl font-bold tracking-tight text-slate-900">Timetable Preview & Manual Swap</h2>
-          <p className="text-sm text-slate-600 mt-1">
-            Drag and drop any class (or click to select, then click a target slot) to move or swap. Conflicts trigger a detailed popup before saving.
-          </p>
-        </div>
-
-        {detail && (
-          <div className="flex flex-wrap items-center gap-2">
-            {(['course', 'faculty', 'lab'] as const).map((kind) => (
-              <a
-                key={kind}
-                href={api.exportExcelUrl(detail.id, kind)}
-                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-white bg-indigo-600 rounded-lg hover:bg-indigo-700 whitespace-nowrap shrink-0"
+    <div className="space-y-2.5">
+      {/* Compact Single-Row ERP Toolbar */}
+      <div className="bg-white border border-slate-200 rounded-lg px-2.5 py-2 flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-2 min-w-0">
+          <div className="flex items-center gap-0.5 p-0.5 bg-slate-100 rounded-md shrink-0">
+            {([
+              { id: 'course', label: 'Courses' },
+              { id: 'faculty', label: 'Faculty' },
+              { id: 'lab', label: 'Labs' },
+            ] as const).map((k) => (
+              <button
+                key={k.id}
+                type="button"
+                onClick={() => setViewKind(k.id)}
+                className={`px-2.5 py-1 text-[11px] font-semibold rounded transition-colors cursor-pointer ${
+                  viewKind === k.id ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
+                }`}
               >
-                <Download className="w-3.5 h-3.5" />
-                <span>
-                  {isDemo ? 'DEMO · ' : ''}
-                  {kind === 'course' ? 'Course Excel' : kind === 'faculty' ? 'Faculty Excel' : 'Lab Excel'}
-                </span>
-              </a>
+                {k.label}
+              </button>
             ))}
           </div>
-        )}
-      </div>
 
-      {/* Filters */}
-      <div className="bg-white border border-slate-200 rounded-xl p-4 flex flex-col md:flex-row md:items-center gap-3 justify-between">
-        <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg">
-          {([
-            { id: 'course', label: 'Courses' },
-            { id: 'faculty', label: 'Faculty' },
-            { id: 'lab', label: 'Labs' },
-          ] as const).map((k) => (
-            <button
-              key={k.id}
-              type="button"
-              onClick={() => setViewKind(k.id)}
-              className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
-                viewKind === k.id ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              {k.label}
-            </button>
-          ))}
-        </div>
-
-        <div className="flex flex-wrap items-center gap-3">
-          {selectedMoveId !== null && (
-            <button
-              type="button"
-              onClick={() => setSelectedMoveId(null)}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-indigo-700 bg-indigo-50 border border-indigo-200 rounded-lg cursor-pointer"
-            >
-              <ArrowLeftRight className="w-3.5 h-3.5" />
-              <span>Click target slot to swap · Cancel</span>
-            </button>
-          )}
           <select
             value={detail?.id ?? ''}
             onChange={(e) => onSelectVersion(Number(e.target.value))}
-            className="px-3 py-2 text-xs font-medium bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
+            aria-label="Timetable Version"
+            className="px-2 py-1 text-[11px] font-medium bg-white border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-indigo-500 max-w-[200px]"
           >
             {versions.map((v) => (
               <option key={v.id} value={v.id}>
@@ -294,7 +265,8 @@ export const TimetablePreviewView: React.FC<TimetablePreviewViewProps> = ({
           <select
             value={entityId}
             onChange={(e) => setEntityId(e.target.value)}
-            className="px-3 py-2 text-xs font-medium bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
+            aria-label={`Select ${activeEntityTag}`}
+            className="px-2 py-1 text-[11px] font-semibold text-slate-900 bg-white border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-indigo-500 max-w-[230px]"
           >
             {entityOptions.map((o) => (
               <option key={o.id} value={o.id}>
@@ -302,23 +274,96 @@ export const TimetablePreviewView: React.FC<TimetablePreviewViewProps> = ({
               </option>
             ))}
           </select>
+
+          {selectedMoveId !== null && (
+            <button
+              type="button"
+              onClick={() => setSelectedMoveId(null)}
+              className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold text-indigo-700 bg-indigo-50 border border-indigo-200 rounded-md cursor-pointer"
+            >
+              <ArrowLeftRight className="w-3 h-3" />
+              <span>Pick target · Cancel</span>
+            </button>
+          )}
         </div>
+
+        {detail && (
+          <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+            {(['course', 'faculty', 'lab'] as const).map((kind) => (
+              <a
+                key={kind}
+                href={api.exportExcelUrl(detail.id, kind)}
+                className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-white bg-indigo-600 rounded-md hover:bg-indigo-700 whitespace-nowrap"
+              >
+                <Download className="w-3 h-3" />
+                <span>
+                  {isDemo ? 'DEMO · ' : ''}
+                  {kind === 'course' ? 'Course .xlsx' : kind === 'faculty' ? 'Faculty .xlsx' : 'Lab .xlsx'}
+                </span>
+              </a>
+            ))}
+          </div>
+        )}
       </div>
 
-      {/* Color-Coded Interactive Weekly Grid */}
-      <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+      {/* Color-Coded Single-Screen Weekly Grid */}
+      <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
+        {/* Slim Batch Title + Legend Strip */}
+        <div className="px-2.5 py-1.5 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            <span className="text-[10px] font-semibold uppercase tracking-wide text-slate-500 shrink-0">
+              {activeEntityTag}:
+            </span>
+            <h2 className="text-xs font-bold text-slate-900 truncate">
+              {activeEntityLabel || 'Timetable'}
+            </h2>
+            {isDemo && (
+              <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 border border-amber-200 shrink-0">
+                DEMO
+              </span>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-3 text-[10px] text-slate-600 shrink-0">
+            <span className="inline-flex items-center gap-1">
+              <span className="w-2.5 h-2.5 rounded-xs bg-[#BDD7EE] border border-slate-300" />
+              Lecture
+            </span>
+            <span className="inline-flex items-center gap-1">
+              <span className="w-2.5 h-2.5 rounded-xs bg-[#C0C0C0] border border-slate-300" />
+              Lab
+            </span>
+            <span className="inline-flex items-center gap-1">
+              <span className="w-2.5 h-2.5 rounded-xs bg-[#FFFF00] border border-slate-300" />
+              Break
+            </span>
+            <span className="hidden xl:inline text-slate-400">Drag or click to swap</span>
+          </div>
+        </div>
+
         {loading || !detail ? (
-          <div className="h-80 animate-pulse bg-slate-50" />
+          <div className="h-72 animate-pulse bg-slate-50" />
         ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full border-collapse text-xs">
+          <div className="w-full overflow-x-auto lg:overflow-x-visible">
+            <table className="w-full table-fixed border-collapse text-[10.5px]">
               <thead>
                 <tr className="bg-[#E800A3] text-white">
-                  <th className="border border-slate-300 px-3 py-3 text-center font-semibold w-36 whitespace-nowrap">
-                    Time
+                  <th
+                    title={activeEntityLabel}
+                    className="border border-slate-300 px-1.5 py-1.5 text-center font-bold w-[118px] leading-tight break-words"
+                  >
+                    {isDemo && (
+                      <div className="text-[8.5px] font-bold tracking-wider uppercase text-white/90">
+                        DEMO
+                      </div>
+                    )}
+                    <div className="text-[10.5px] leading-tight">{activeEntityLabel || 'Time'}</div>
                   </th>
                   {detail.active_days.map((day) => (
-                    <th key={day} className="border border-slate-300 px-3 py-3 text-center font-semibold min-w-[160px]">
+                    <th
+                      key={day}
+                      className="border border-slate-300 px-1 py-1.5 text-center font-semibold text-[11px] truncate"
+                    >
                       {day}
                     </th>
                   ))}
@@ -329,13 +374,13 @@ export const TimetablePreviewView: React.FC<TimetablePreviewViewProps> = ({
                   if (row.kind === 'break') {
                     return (
                       <tr key={`br-${rIdx}`}>
-                        <td className="border border-slate-300 px-3 py-3 text-center font-mono font-semibold text-slate-900 bg-slate-50 whitespace-nowrap">
+                        <td className="border border-slate-300 px-1 py-1 text-center font-mono text-[9.5px] font-semibold text-slate-900 bg-slate-50 leading-tight break-words">
                           {row.label}
                         </td>
                         {detail.active_days.map((d) => (
                           <td
                             key={d}
-                            className="border border-slate-300 px-3 py-3 text-center font-semibold text-slate-900 bg-[#FFFF00]"
+                            className="border border-slate-300 px-1 py-1 text-center text-[10px] font-semibold text-slate-900 bg-[#FFFF00]"
                           >
                             {row.name || 'Break'}
                           </td>
@@ -346,7 +391,7 @@ export const TimetablePreviewView: React.FC<TimetablePreviewViewProps> = ({
                   const sIdx = row.slot_index ?? 0;
                   return (
                     <tr key={`sl-${sIdx}`}>
-                      <td className="border border-slate-300 px-3 py-4 text-center font-mono font-semibold text-slate-900 bg-slate-50 whitespace-nowrap">
+                      <td className="border border-slate-300 px-1 py-1 text-center font-mono text-[9.5px] font-semibold text-slate-900 bg-slate-50 leading-tight break-words">
                         {row.label}
                       </td>
                       {detail.active_days.map((day, dIdx) => {
@@ -386,7 +431,7 @@ export const TimetablePreviewView: React.FC<TimetablePreviewViewProps> = ({
                               }
                             }}
                             onClick={() => handleCellClick(dIdx, sIdx, cell)}
-                            className={`border border-slate-300 px-3 py-3 text-center align-middle leading-snug text-slate-900 select-none transition-all ${
+                            className={`border border-slate-300 px-1 py-1 h-[50px] text-center align-middle leading-[1.15] text-slate-900 select-none transition-colors ${
                               !cell
                                 ? 'bg-white text-slate-300 hover:bg-indigo-50/40 cursor-pointer'
                                 : cell.isLab
@@ -397,13 +442,13 @@ export const TimetablePreviewView: React.FC<TimetablePreviewViewProps> = ({
                             }`}
                           >
                             {!cell ? (
-                              <span className="text-[11px]">{selectedMoveId !== null ? 'Move here' : '—'}</span>
+                              <span className="text-[10px]">{selectedMoveId !== null ? 'Move here' : '—'}</span>
                             ) : (
-                              <div className="relative">
-                                <GripVertical className="w-3 h-3 text-slate-600/60 absolute -top-1 -left-1" />
-                                <p className="font-semibold">{cell.title}</p>
-                                <p className="text-[11px] text-slate-800 mt-0.5">{cell.subtitle}</p>
-                                <p className="text-[11px] font-mono text-slate-800 mt-0.5">
+                              <div className="relative overflow-hidden">
+                                <GripVertical className="w-2.5 h-2.5 text-slate-700/50 absolute top-0 left-0 pointer-events-none" />
+                                <p className="text-[10.5px] font-semibold break-words px-1">{cell.title}</p>
+                                <p className="text-[9.5px] text-slate-800 break-words">{cell.subtitle}</p>
+                                <p className="text-[9px] font-mono text-slate-700 break-words">
                                   {cell.location}
                                   {cell.duration === 2 ? ' (2h)' : ''}
                                 </p>
@@ -419,25 +464,6 @@ export const TimetablePreviewView: React.FC<TimetablePreviewViewProps> = ({
             </table>
           </div>
         )}
-      </div>
-
-      {/* Legend */}
-      <div className="flex flex-wrap items-center justify-between gap-4 text-xs text-slate-600">
-        <div className="flex flex-wrap items-center gap-5">
-          <span className="inline-flex items-center gap-2">
-            <span className="w-3.5 h-3.5 rounded-sm bg-[#BDD7EE] border border-slate-300" />
-            Lecture
-          </span>
-          <span className="inline-flex items-center gap-2">
-            <span className="w-3.5 h-3.5 rounded-sm bg-[#C0C0C0] border border-slate-300" />
-            Lab Session
-          </span>
-          <span className="inline-flex items-center gap-2">
-            <span className="w-3.5 h-3.5 rounded-sm bg-[#FFFF00] border border-slate-300" />
-            Break
-          </span>
-        </div>
-        <span className="text-slate-500">All manual changes update Excel exports automatically.</span>
       </div>
 
       {detail && <SolverDiagnosticsPanel metrics={detail.metrics} />}

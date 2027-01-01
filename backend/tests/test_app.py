@@ -112,6 +112,7 @@ def test_excel_export_preserves_exact_legacy_colors():
     xlsx = generate_excel_bytes("course", entities, DEFAULT_SETTINGS, assignments)
     wb = load_workbook(io.BytesIO(xlsx))
     ws = wb.active
+    assert "Div-A" in str(ws["A1"].value)
     assert ws["A1"].fill.start_color.rgb.endswith("E800A3")
     assert ws["B2"].fill.start_color.rgb.endswith("BDD7EE")
     assert ws["B4"].fill.start_color.rgb.endswith("FFFF00")
