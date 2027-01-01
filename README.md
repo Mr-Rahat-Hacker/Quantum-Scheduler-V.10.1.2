@@ -1,11 +1,45 @@
-<div align="center">
+# Quantum Scheduler v6.0
 
-<img width="1200" height="475" alt="GHBanner" src="https://github.com/user-attachments/assets/0aa67016-6eaf-458a-adb2-6e31a0763ed6" />
+Lightweight college timetable management and generation platform built with **FastAPI + in-process Google OR-Tools CP-SAT + openpyxl** and a fast, **desktop-ready React + Vite + TypeScript** frontend.
 
-  <h1>Built with AI Studio</h2>
+## Highlights
 
-  <p>The fastest path from prompt to production with Gemini.</p>
+- **Exact Color-Formatted Excel Exports**: Preserves Course, Faculty, and Lab `.xlsx` styling (`#E800A3` magenta header, `#FFFF00` breaks, `#BDD7EE` lectures, `#C0C0C0` labs, wrap text, borders, auto widths, row height 45).
+- **Lightweight Python Stack**: Drops `pandas`, `aiohttp`, `requests`, and blocking `subprocess.run`. Uses stdlib `csv`, direct `openpyxl`, and an in-process OR-Tools worker thread with live SSE progress logs and cancel support.
+- **Data Safety & Pre-Checks**: Composite `(course_id, subject_id)` key, automatic `##` comment row filtering, room deduplication, exact matching for IDs like `W&C.S` and `C & PD`, inline CRUD, and CSV dry-run validation.
+- **Dynamic Settings**: Working days (Mon–Sat), Saturday mode (Off / Half Day / Full Day), custom daily slots, named breaks, and faculty/course workload rules feed directly into OR-Tools and Excel output.
+- **Single Admin Auth & Saved Versions**: First-run password setup (or `ADMIN_PASSWORD` env override), Draft/Published snapshot history, one-click settings restore, and reproducible Excel re-exports from any saved version.
 
-  <a href="https://aistudio.google.com/apps">Start building</a>
+## Environment Variables
 
-</div>
+Copy `.env.example` to `.env` before deploying:
+
+- `ADMIN_PASSWORD` — optional admin password override (if unset, claim the password on first run in the UI).
+- `SESSION_SECRET` — secret used to sign session tokens (set a strong random string in production).
+- `DATABASE_URL` — defaults to SQLite (`sqlite:///./data/quantum_scheduler.db`); supports PostgreSQL URLs seamlessly.
+- `ALLOWED_ORIGINS` — comma-separated origins allowed to call the API.
+- `PORT` — HTTP port (default `8000`).
+
+## Run with Docker / Render / Railway
+
+```bash
+docker compose up --build
+```
+
+Open `http://localhost:8000`. The included `Dockerfile` builds the React SPA and serves it directly from FastAPI on a single port. Render deployment config is included in `render.yaml`.
+
+## Local Development
+
+```bash
+# 1. Backend
+pip install -r backend/requirements.txt
+uvicorn backend.main:app --reload --port 8000
+
+# 2. Frontend
+npm install
+npm run dev
+```
+
+## Future Desktop Packaging (Tauri)
+
+The compiled `dist/` bundle communicates cleanly through `VITE_API_BASE`, so it can be wrapped directly inside **Tauri** with the FastAPI/OR-Tools engine packaged as a local sidecar binary without rewriting UI code.
