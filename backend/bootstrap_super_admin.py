@@ -63,6 +63,8 @@ def bootstrap_super_admin(
                 details={"user_id": safe_uid},
                 mdb=mdb,
             )
+            mdb.refresh(existing)
+            mdb.expunge(existing)
             return existing
 
         if any_admin and not reset_password:
@@ -89,6 +91,8 @@ def bootstrap_super_admin(
             details={"user_id": safe_uid},
             mdb=mdb,
         )
+        mdb.refresh(admin)
+        mdb.expunge(admin)
         return admin
 
 

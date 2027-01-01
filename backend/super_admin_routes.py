@@ -14,6 +14,7 @@ from .auth import (
     create_tracked_session,
     extract_bearer_token,
     hash_password,
+    invalidate_auth_settings_cache,
     record_login_failure,
     require_super_admin,
     revoke_all_college_sessions,
@@ -313,9 +314,6 @@ def super_admin_login(body: SuperAdminLoginPayload, request: Request):
 
         clear_login_failures(f"sa:{ip}")
         sa.last_login_at = utc_now()
-        mdb.commit()
-        mdb.refresh(sa)
-
         token = create_tracked_session(
             username=sa.user_id,
             subject_type="super_admin",
@@ -325,6 +323,7 @@ def super_admin_login(body: SuperAdminLoginPayload, request: Request):
             mode="live",
             ip_address=ip,
             user_agent=request.headers.get("User-Agent", ""),
+            mdb=mdb,
         )
         write_audit_log(
             "super_admin.login_success",
@@ -352,14 +351,16 @@ def super_admin_logout(request: Request):
     if token:
         payload = verify_session_token(token)
         if payload and payload.get("jti"):
-            revoke_session_by_jti(payload["jti"])
-            write_audit_log(
-                "super_admin.logout",
-                actor_type="super_admin",
-                actor_id=payload.get("uid"),
-                actor_label=payload.get("sub", "super_admin"),
-                ip_address=_client_ip(request),
-            )
+            with open_master_session() as mdb:
+                revoke_session_by_jti(payload["jti"], mdb=mdb)
+                write_audit_log(
+                    "super_admin.logout",
+                    actor_type="super_admin",
+                    actor_id=payload.get("uid"),
+                    actor_label=payload.get("sub", "super_admin"),
+                    ip_address=_client_ip(request),
+                    mdb=mdb,
+                )
     return {"ok": True}
 
 
@@ -1374,6 +1375,7 @@ def save_platform_settings(
         ps.maintenance_mode = body.maintenance_mode
         mdb.commit()
         mdb.refresh(ps)
+        invalidate_auth_settings_cache()
         write_audit_log(
             "settings.updated",
             actor_type="super_admin",

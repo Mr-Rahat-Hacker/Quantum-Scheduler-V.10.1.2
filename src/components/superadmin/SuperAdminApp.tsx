@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   LayoutDashboard,
   Building2,
@@ -13,6 +13,7 @@ import {
   X,
 } from 'lucide-react';
 import {
+  getSuperAdminToken,
   setSuperAdminToken,
   superAdminApi,
   type CredentialsCardData,
@@ -65,28 +66,40 @@ export const SuperAdminApp: React.FC<SuperAdminAppProps> = ({ onLoggedOut }) => 
     }, 4500);
   }, []);
 
+  const onLoggedOutRef = useRef(onLoggedOut);
   useEffect(() => {
+    onLoggedOutRef.current = onLoggedOut;
+  }, [onLoggedOut]);
+
+  useEffect(() => {
+    let active = true;
     superAdminApi
       .me()
       .then((me) => {
+        if (!active) return;
         setAdminName(me.full_name || me.user_id);
         setAdminUserId(me.user_id);
         setAuthReady(true);
       })
       .catch(() => {
+        if (!active) return;
         setSuperAdminToken(null);
-        onLoggedOut();
+        onLoggedOutRef.current();
       });
-  }, [onLoggedOut]);
+    return () => {
+      active = false;
+    };
+  }, []);
 
-  const handleLogout = async () => {
-    try {
-      await superAdminApi.logout();
-    } catch {
-      // ignore
-    }
+  const handleLogout = () => {
+    const token = getSuperAdminToken();
     setSuperAdminToken(null);
-    onLoggedOut();
+    onLoggedOutRef.current();
+    if (token) {
+      void superAdminApi.logout(token).catch(() => {
+        // ignore background revoke network errors
+      });
+    }
   };
 
   if (!authReady) {

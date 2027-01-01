@@ -67,6 +67,7 @@ from .tenancy import (
     get_tenant_db_label,
     is_college_expired,
     open_master_session,
+    open_readonly_tenant_session,
     open_tenant_session,
     reset_college_demo_database,
     utc_now,
@@ -271,7 +272,12 @@ class MoveExecutePayload(MovePreviewPayload):
 
 
 # --- Helpers ---
-def _build_auth_response_for_context(payload: Optional[dict], authenticated: bool, configured: bool) -> Dict[str, Any]:
+def _build_auth_response_for_context(
+    payload: Optional[dict],
+    authenticated: bool,
+    configured: bool,
+    mdb: Optional[Session] = None,
+) -> Dict[str, Any]:
     enabled = is_auth_enabled()
     slug = (payload or {}).get("cid") or MSSU_SLUG
     mode = (payload or {}).get("mode") or "live"
@@ -287,8 +293,10 @@ def _build_auth_response_for_context(payload: Optional[dict], authenticated: boo
     demo_initialized = False
     demo_enabled = True
 
-    with open_master_session() as mdb:
-        college = mdb.query(College).filter(College.slug == slug).first()
+    def _populate(session: Session) -> None:
+        nonlocal college_name, is_legacy_mssu, has_completed_welcome, onboarding_skipped
+        nonlocal demo_initialized, demo_enabled, must_change_password, role
+        college = session.query(College).filter(College.slug == slug).first()
         if college:
             college_name = college.name
             is_legacy_mssu = bool(college.is_legacy_mssu)
@@ -297,10 +305,16 @@ def _build_auth_response_for_context(payload: Optional[dict], authenticated: boo
             demo_initialized = bool(college.demo_initialized)
             demo_enabled = bool(college.demo_enabled)
             if authenticated and user_id is not None:
-                user = mdb.query(TenantUser).filter(TenantUser.id == user_id, TenantUser.college_id == college.id).first()
+                user = session.query(TenantUser).filter(TenantUser.id == user_id, TenantUser.college_id == college.id).first()
                 if user:
                     must_change_password = bool(user.must_change_password)
                     role = user.role or role
+
+    if mdb is not None:
+        _populate(mdb)
+    else:
+        with open_master_session() as session:
+            _populate(session)
 
     return {
         "auth_enabled": enabled,
@@ -489,24 +503,26 @@ def auth_status(request: Request):
     if payload and payload.get("stype") == "super_admin":
         payload = None
 
-    with open_tenant_session(MSSU_SLUG, "live") as ldb:
+    with open_readonly_tenant_session(MSSU_SLUG, "live") as ldb:
         mssu_configured = is_admin_configured(ldb)
+
     with open_master_session() as mdb:
         master_has_user = mdb.query(TenantUser).first() is not None
-    configured = mssu_configured or master_has_user
+        configured = mssu_configured or master_has_user
 
-    if payload is not None:
-        return _build_auth_response_for_context(payload, authenticated=True, configured=configured)
+        if payload is not None:
+            return _build_auth_response_for_context(payload, authenticated=True, configured=configured, mdb=mdb)
 
-    if not enabled and not token:
-        # Testing fallback opens existing MSSU directly in Live Mode when no token is attached
-        return _build_auth_response_for_context(
-            {"sub": "admin", "cid": MSSU_SLUG, "mode": "live", "uid": None, "role": "admin"},
-            authenticated=True,
-            configured=configured,
-        )
+        if not enabled and not token:
+            # Testing fallback opens existing MSSU directly in Live Mode when no token is attached
+            return _build_auth_response_for_context(
+                {"sub": "admin", "cid": MSSU_SLUG, "mode": "live", "uid": None, "role": "admin"},
+                authenticated=True,
+                configured=configured,
+                mdb=mdb,
+            )
 
-    return _build_auth_response_for_context(None, authenticated=False, configured=configured)
+        return _build_auth_response_for_context(None, authenticated=False, configured=configured, mdb=mdb)
 
 
 @app.post("/api/auth/setup")
@@ -656,7 +672,7 @@ def auth_login(body: AuthPasswordPayload, request: Request):
             valid = True
             must_change_pw = bool(user.must_change_password)
         elif slug == MSSU_SLUG and user is None:
-            with open_tenant_session(MSSU_SLUG, "live") as ldb:
+            with open_readonly_tenant_session(MSSU_SLUG, "live") as ldb:
                 account = ldb.query(AdminAccount).filter(AdminAccount.id == 1).first()
                 if account and verify_password(body.password, account.password_hash):
                     valid = True
@@ -682,7 +698,6 @@ def auth_login(body: AuthPasswordPayload, request: Request):
         college.last_login_at = now
         if user:
             user.last_login_at = now
-        mdb.commit()
 
         # MSSU always opens directly in Live Mode with original data preserved
         initial_mode = "live"
@@ -696,6 +711,7 @@ def auth_login(body: AuthPasswordPayload, request: Request):
             mode=initial_mode,
             ip_address=client_ip,
             user_agent=request.headers.get("User-Agent", ""),
+            mdb=mdb,
         )
         write_audit_log(
             "college_user.login_success",
@@ -788,15 +804,17 @@ def auth_logout(request: Request):
     if token:
         payload = verify_session_token(token)
         if payload and payload.get("jti"):
-            revoke_session_by_jti(payload["jti"])
-            write_audit_log(
-                "college_user.logout",
-                actor_type="college_user",
-                actor_id=payload.get("uid"),
-                actor_label=payload.get("sub", ""),
-                college_slug=payload.get("cid"),
-                ip_address=request.client.host if request.client else "",
-            )
+            with open_master_session() as mdb:
+                revoke_session_by_jti(payload["jti"], mdb=mdb)
+                write_audit_log(
+                    "college_user.logout",
+                    actor_type="college_user",
+                    actor_id=payload.get("uid"),
+                    actor_label=payload.get("sub", ""),
+                    college_slug=payload.get("cid"),
+                    ip_address=request.client.host if request.client else "",
+                    mdb=mdb,
+                )
     return {"ok": True}
 
 
@@ -1372,12 +1390,14 @@ def start_solver(
 
 
 @app.get("/api/solver/stream/{job_id}")
-async def stream_solver_logs(job_id: str, ctx: dict = Depends(require_admin)):
+async def stream_solver_logs(job_id: str, request: Request, ctx: dict = Depends(require_admin)):
     job = _get_scoped_job(job_id, ctx)
 
     async def event_gen():
         loop = asyncio.get_running_loop()
         while True:
+            if await request.is_disconnected():
+                break
             try:
                 item = await loop.run_in_executor(None, lambda: job.log_queue.get(timeout=1.0))
             except queue.Empty:
@@ -1797,5 +1817,8 @@ def serve_spa(full_path: str):
             return FileResponse(candidate)
         index_path = os.path.join(DIST_DIR, "index.html")
         if os.path.isfile(index_path):
-            return FileResponse(index_path)
+            return FileResponse(
+                index_path,
+                headers={"Cache-Control": "no-store, no-cache, must-revalidate"},
+            )
     return JSONResponse({"message": "Quantum Scheduler API is running. Build frontend to serve UI."})

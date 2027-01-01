@@ -44,18 +44,34 @@ async function requestWithToken<T>(path: string, token: string | null, init: Req
   if (init.body && !(init.body instanceof FormData) && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json');
   }
-  const res = await fetch(`${API_BASE}${path}`, { ...init, headers });
-  if (!res.ok) {
-    let message = `Request failed (${res.status})`;
-    try {
-      const data = await res.json();
-      if (data?.detail) message = String(data.detail);
-    } catch {
-      // keep fallback message
+  const isUpload = init.body instanceof FormData;
+  const controller = !init.signal && !isUpload ? new AbortController() : null;
+  const timer = controller ? window.setTimeout(() => controller.abort(), 15000) : null;
+  try {
+    const res = await fetch(`${API_BASE}${path}`, {
+      ...init,
+      headers,
+      signal: init.signal ?? controller?.signal,
+    });
+    if (!res.ok) {
+      let message = `Request failed (${res.status})`;
+      try {
+        const data = await res.json();
+        if (data?.detail) message = String(data.detail);
+      } catch {
+        // keep fallback message
+      }
+      throw new Error(message);
     }
-    throw new Error(message);
+    return res.json() as Promise<T>;
+  } catch (err) {
+    if (err instanceof DOMException && err.name === 'AbortError') {
+      throw new Error('Server took too long to respond (timeout). Please check backend logs and retry.');
+    }
+    throw err;
+  } finally {
+    if (timer !== null) window.clearTimeout(timer);
   }
-  return res.json() as Promise<T>;
 }
 
 const request = <T>(path: string, init: RequestInit = {}) => requestWithToken<T>(path, sessionToken, init);
@@ -92,7 +108,11 @@ export const api = {
         body: JSON.stringify(payload),
       }
     ),
-  authLogout: () => request<{ ok: boolean }>('/api/auth/logout', { method: 'POST' }),
+  authLogout: (tokenOverride?: string | null) =>
+    requestWithToken<{ ok: boolean }>('/api/auth/logout', tokenOverride !== undefined ? tokenOverride : sessionToken, {
+      method: 'POST',
+      keepalive: true,
+    }),
 
   switchWorkspaceMode: (mode: EnvMode, markWelcomeDone = false) =>
     request<{
@@ -395,7 +415,12 @@ export const superAdminApi = {
       method: 'POST',
       body: JSON.stringify({ user_id: userId, password }),
     }),
-  logout: () => saRequest<{ ok: boolean }>('/api/super-admin/auth/logout', { method: 'POST' }),
+  logout: (tokenOverride?: string | null) =>
+    requestWithToken<{ ok: boolean }>(
+      '/api/super-admin/auth/logout',
+      tokenOverride !== undefined ? tokenOverride : superAdminToken,
+      { method: 'POST', keepalive: true }
+    ),
   me: () =>
     saRequest<{
       id: number;

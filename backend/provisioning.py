@@ -32,6 +32,7 @@ from .tenancy import (
     get_tenant_db_label,
     get_tenant_db_url,
     is_postgres_mode,
+    open_readonly_tenant_session,
     open_tenant_session,
     validate_college_slug,
 )
@@ -197,7 +198,7 @@ def inspect_college_database(slug: str, mode: str) -> Dict[str, Any]:
         }
 
     try:
-        with open_tenant_session(safe_slug, safe_mode) as db:
+        with open_readonly_tenant_session(safe_slug, safe_mode) as db:
             db.execute(text("SELECT 1"))
             counts = {
                 "courses": db.query(Course).count(),

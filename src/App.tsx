@@ -13,7 +13,7 @@ import {
   AlertTriangle,
   ArrowRightLeft,
 } from 'lucide-react';
-import { api, getSuperAdminToken, setSessionToken } from './api';
+import { api, getSessionToken, getSuperAdminToken, setSessionToken } from './api';
 import type {
   AuthStatus,
   EnvMode,
@@ -163,8 +163,10 @@ export default function App() {
   );
 
   useEffect(() => {
-    checkAuth();
-  }, [checkAuth]);
+    if (!pathname.startsWith('/super-admin') && auth === null) {
+      checkAuth();
+    }
+  }, [pathname, auth, checkAuth]);
 
   const canEnterWorkspace =
     Boolean(auth?.authenticated) &&
@@ -183,16 +185,27 @@ export default function App() {
     setAuth(status);
   };
 
-  const handleLogout = async () => {
-    try {
-      await api.authLogout();
-    } catch {
-      // ignore logout network errors
-    }
+  const handleSuperAdminLoggedOut = useCallback(() => {
+    navigatePath('/super-admin/login', true);
+  }, [navigatePath]);
+
+  const handleLogout = () => {
+    const token = getSessionToken();
     setSessionToken(null);
     clearWorkspaceState();
+    setAuth((prev) => ({
+      ...EMPTY_AUTH,
+      auth_enabled: prev?.auth_enabled ?? true,
+      configured: prev?.configured ?? true,
+      env_managed: prev?.env_managed ?? false,
+      authenticated: false,
+    }));
     navigatePath('/login', true);
-    checkAuth();
+    if (token) {
+      void api.authLogout(token).catch(() => {
+        // ignore background revoke network errors
+      });
+    }
   };
 
   const handleSwitchMode = async (targetMode: EnvMode, markWelcomeDone = false) => {
@@ -285,13 +298,29 @@ export default function App() {
         />
       );
     }
-    return <SuperAdminApp onLoggedOut={() => navigatePath('/super-admin/login', true)} />;
+    return <SuperAdminApp onLoggedOut={handleSuperAdminLoggedOut} />;
+  }
+
+  if (pathname === '/login' && (!auth || !auth.authenticated || !auth.auth_enabled)) {
+    return (
+      <AuthGate
+        status={auth || EMPTY_AUTH}
+        backendError={backendError}
+        onRetry={checkAuth}
+        onAuthenticated={async () => {
+          await handleAuthenticated();
+          navigatePath('/', true);
+        }}
+        onNavigateSuperAdmin={() => navigatePath('/super-admin/login')}
+      />
+    );
   }
 
   if (!auth) {
     return (
-      <div className="min-h-screen bg-slate-50 flex items-center justify-center">
+      <div className="min-h-screen bg-slate-50 flex flex-col items-center justify-center gap-3 p-6">
         <div className="w-8 h-8 border-2 border-indigo-600 border-t-transparent rounded-full animate-spin" />
+        <p className="text-xs font-medium text-slate-500">Connecting to Quantum Scheduler...</p>
       </div>
     );
   }

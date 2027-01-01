@@ -228,7 +228,8 @@ def _attach_sqlite_pragmas(eng: Engine) -> None:
     def _enable_pragmas(dbapi_connection, _connection_record):
         cursor = dbapi_connection.cursor()
         cursor.execute("PRAGMA foreign_keys=ON")
-        cursor.execute("PRAGMA journal_mode=WAL")
+        cursor.execute("PRAGMA busy_timeout=15000")
+        cursor.execute("PRAGMA synchronous=NORMAL")
         cursor.close()
 
 
@@ -240,8 +241,21 @@ def _create_engine_for_url(url: str) -> Engine:
         db_dir = os.path.dirname(os.path.abspath(db_file))
         if db_dir:
             os.makedirs(db_dir, exist_ok=True)
-        eng = create_engine(url, connect_args={"check_same_thread": False}, pool_pre_ping=True)
+        eng = create_engine(
+            url,
+            connect_args={"check_same_thread": False, "timeout": 30},
+            pool_pre_ping=False,
+            pool_size=15,
+            max_overflow=25,
+            pool_timeout=10,
+        )
         _attach_sqlite_pragmas(eng)
+        # Set WAL mode once at engine creation instead of on every pooled connection
+        try:
+            with eng.begin() as conn:
+                conn.exec_driver_sql("PRAGMA journal_mode=WAL")
+        except Exception:
+            pass
         return eng
     return create_engine(url, pool_pre_ping=True)
 
@@ -357,10 +371,13 @@ def _run_additive_master_migrations(eng: Engine) -> None:
 
 
 # --- Thread-safe engine & sessionmaker registry ---
-_registry_lock = threading.Lock()
+_registry_lock = threading.RLock()
+_demo_seed_lock = threading.RLock()
 _master_engine: Optional[Engine] = None
 _master_sessionmaker: Optional[sessionmaker] = None
 _tenant_engines: Dict[Tuple[str, str], Tuple[Engine, sessionmaker]] = {}
+_live_initialized: set = set()
+_demo_verified: set = set()
 
 
 def get_master_engine() -> Engine:
@@ -463,21 +480,33 @@ def _get_or_open_tenant_factory(slug: str, mode: str) -> Tuple[Engine, sessionma
         return eng, factory
 
 
+def open_readonly_tenant_session(slug: str, mode: str) -> Session:
+    """Open a lightweight tenant session WITHOUT triggering demo seeding or settings writes."""
+    safe_slug = validate_college_slug(slug)
+    safe_mode = validate_env_mode(mode)
+    _eng, factory = _get_or_open_tenant_factory(safe_slug, safe_mode)
+    return factory()
+
+
 def open_tenant_session(slug: str, mode: str) -> Session:
     """Open an isolated SQLAlchemy session for (college_slug, mode).
 
-    Demo databases are created and seeded lazily on first use.
+    Settings & lazy Demo seeding run ONCE per (college, mode) instead of every request.
     """
     safe_slug = validate_college_slug(slug)
     safe_mode = validate_env_mode(mode)
     _eng, factory = _get_or_open_tenant_factory(safe_slug, safe_mode)
 
     if safe_mode == "demo":
-        ensure_demo_seeded(safe_slug, factory)
+        if safe_slug not in _demo_verified:
+            ensure_demo_seeded(safe_slug, factory)
     else:
-        with factory() as db:
-            from .data_utils import get_or_create_settings
-            get_or_create_settings(db)
+        if safe_slug not in _live_initialized:
+            with factory() as db:
+                from .data_utils import get_or_create_settings
+                get_or_create_settings(db)
+            with _registry_lock:
+                _live_initialized.add(safe_slug)
 
     return factory()
 
@@ -503,9 +532,13 @@ def live_db_exists(slug: str) -> bool:
 
 
 def ensure_demo_seeded(slug: str, factory: Optional[sessionmaker] = None) -> None:
-    """Lazily initialize the college's independent demo DB on first access."""
+    """Lazily initialize the college's independent demo DB once (never deadlocks global registry)."""
     safe_slug = validate_college_slug(slug)
-    with _registry_lock:
+    if safe_slug in _demo_verified:
+        return
+    with _demo_seed_lock:
+        if safe_slug in _demo_verified:
+            return
         should_seed = False
         with open_master_session() as mdb:
             college = mdb.query(College).filter(College.slug == safe_slug).first()
@@ -513,13 +546,7 @@ def ensure_demo_seeded(slug: str, factory: Optional[sessionmaker] = None) -> Non
                 should_seed = True
 
         if factory is None:
-            _eng, factory = _tenant_engines.get((safe_slug, "demo")) or (None, None)
-            if factory is None:
-                url = get_tenant_db_url(safe_slug, "demo")
-                eng = _create_engine_for_url(url)
-                init_tenant_engine(eng)
-                factory = sessionmaker(autocommit=False, autoflush=False, bind=eng)
-                _tenant_engines[(safe_slug, "demo")] = (eng, factory)
+            _eng, factory = _get_or_open_tenant_factory(safe_slug, "demo")
 
         with factory() as db:
             is_empty = db.query(Course).count() == 0
@@ -533,6 +560,8 @@ def ensure_demo_seeded(slug: str, factory: Optional[sessionmaker] = None) -> Non
                 college.demo_initialized = True
                 mdb.commit()
 
+        _demo_verified.add(safe_slug)
+
 
 def reset_college_demo_database(slug: str) -> Dict[str, object]:
     """Strictly resets ONLY the authenticated college's demo database.
@@ -542,7 +571,8 @@ def reset_college_demo_database(slug: str) -> Dict[str, object]:
     """
     safe_slug = validate_college_slug(slug)
     _eng, factory = _get_or_open_tenant_factory(safe_slug, "demo")
-    with _registry_lock:
+    with _demo_seed_lock:
+        _demo_verified.discard(safe_slug)
         with factory() as db:
             from .demo_seed import seed_demo_database
             summary = seed_demo_database(db, clear_existing=True)
@@ -551,6 +581,7 @@ def reset_college_demo_database(slug: str) -> Dict[str, object]:
             if college:
                 college.demo_initialized = True
                 mdb.commit()
+        _demo_verified.add(safe_slug)
     return summary
 
 
@@ -636,6 +667,8 @@ def reset_all_caches_for_tests(tenants_dir: Optional[str] = None) -> None:
         for eng, _fac in _tenant_engines.values():
             eng.dispose()
         _tenant_engines.clear()
+        _live_initialized.clear()
+        _demo_verified.clear()
         if _master_engine is not None:
             _master_engine.dispose()
             _master_engine = None

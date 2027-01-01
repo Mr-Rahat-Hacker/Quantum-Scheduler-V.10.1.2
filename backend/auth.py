@@ -34,13 +34,44 @@ _MAX_FAILED_ATTEMPTS = 5
 _LOCKOUT_SECONDS = 60
 
 
-def _get_rate_limit_config() -> tuple[int, int]:
+_settings_cache: Optional[dict] = None
+_settings_cache_ts: float = 0.0
+_SETTINGS_CACHE_TTL = 60.0
+
+
+def invalidate_auth_settings_cache() -> None:
+    global _settings_cache, _settings_cache_ts
+    _settings_cache = None
+    _settings_cache_ts = 0.0
+
+
+def _get_cached_auth_settings() -> dict:
+    global _settings_cache, _settings_cache_ts
+    now = time.time()
+    if _settings_cache is not None and (now - _settings_cache_ts) < _SETTINGS_CACHE_TTL:
+        return _settings_cache
     try:
         with open_master_session() as mdb:
             ps = get_or_create_platform_settings(mdb)
-            return max(3, int(ps.max_failed_logins or _MAX_FAILED_ATTEMPTS)), max(15, int(ps.lockout_seconds or _LOCKOUT_SECONDS))
+            data = {
+                "max_failed_logins": max(3, int(ps.max_failed_logins or _MAX_FAILED_ATTEMPTS)),
+                "lockout_seconds": max(15, int(ps.lockout_seconds or _LOCKOUT_SECONDS)),
+                "default_session_hours": max(1, min(int(ps.default_session_hours or 24), 168)),
+            }
+            _settings_cache = data
+            _settings_cache_ts = now
+            return data
     except Exception:
-        return _MAX_FAILED_ATTEMPTS, _LOCKOUT_SECONDS
+        return {
+            "max_failed_logins": _MAX_FAILED_ATTEMPTS,
+            "lockout_seconds": _LOCKOUT_SECONDS,
+            "default_session_hours": 24,
+        }
+
+
+def _get_rate_limit_config() -> tuple[int, int]:
+    cfg = _get_cached_auth_settings()
+    return cfg["max_failed_logins"], cfg["lockout_seconds"]
 
 
 def check_login_rate_limit(client_ip: str) -> None:
@@ -100,13 +131,8 @@ def verify_password(password: str, stored_hash: str) -> bool:
 
 
 def _get_session_ttl_seconds() -> int:
-    try:
-        with open_master_session() as mdb:
-            ps = get_or_create_platform_settings(mdb)
-            hours = max(1, min(int(ps.default_session_hours or 24), 168))
-            return hours * 3600
-    except Exception:
-        return TOKEN_TTL_SECONDS
+    cfg = _get_cached_auth_settings()
+    return cfg["default_session_hours"] * 3600
 
 
 def create_session_token(
@@ -150,31 +176,35 @@ def create_tracked_session(
     mode: str = "live",
     ip_address: str = "",
     user_agent: str = "",
+    mdb: Optional[Session] = None,
 ) -> str:
-    """Create a signed token backed by a revocable AuthSession row in master DB."""
+    """Create a signed token backed by a revocable AuthSession row (reuses mdb if passed)."""
     ttl = _get_session_ttl_seconds()
     jti = secrets.token_hex(16)
     now = utc_now()
     expires = now + timedelta(seconds=ttl)
-    with open_master_session() as mdb:
-        mdb.add(
-            AuthSession(
-                jti=jti,
-                subject_type=subject_type,
-                subject_id=user_id,
-                user_label=(username or "")[:64],
-                college_slug=None if subject_type == "super_admin" else (college_slug or "mssu").strip().lower(),
-                role=role,
-                mode="live" if subject_type == "super_admin" else ("demo" if mode == "demo" else "live"),
-                ip_address=(ip_address or "")[:64],
-                user_agent=(user_agent or "")[:255],
-                created_at=now,
-                last_seen_at=now,
-                expires_at=expires,
-                revoked_at=None,
-            )
-        )
-        mdb.commit()
+    row = AuthSession(
+        jti=jti,
+        subject_type=subject_type,
+        subject_id=user_id,
+        user_label=(username or "")[:64],
+        college_slug=None if subject_type == "super_admin" else (college_slug or "mssu").strip().lower(),
+        role=role,
+        mode="live" if subject_type == "super_admin" else ("demo" if mode == "demo" else "live"),
+        ip_address=(ip_address or "")[:64],
+        user_agent=(user_agent or "")[:255],
+        created_at=now,
+        last_seen_at=now,
+        expires_at=expires,
+        revoked_at=None,
+    )
+    if mdb is not None:
+        mdb.add(row)
+        mdb.flush()
+    else:
+        with open_master_session() as session:
+            session.add(row)
+            session.commit()
 
     return create_session_token(
         username=username,
@@ -188,15 +218,22 @@ def create_tracked_session(
     )
 
 
-def revoke_session_by_jti(jti: Optional[str]) -> bool:
+def revoke_session_by_jti(jti: Optional[str], mdb: Optional[Session] = None) -> bool:
     if not jti:
         return False
-    with open_master_session() as mdb:
+    if mdb is not None:
         row = mdb.query(AuthSession).filter(AuthSession.jti == jti, AuthSession.revoked_at.is_(None)).first()
         if not row:
             return False
         row.revoked_at = utc_now()
-        mdb.commit()
+        mdb.flush()
+        return True
+    with open_master_session() as session:
+        row = session.query(AuthSession).filter(AuthSession.jti == jti, AuthSession.revoked_at.is_(None)).first()
+        if not row:
+            return False
+        row.revoked_at = utc_now()
+        session.commit()
         return True
 
 
