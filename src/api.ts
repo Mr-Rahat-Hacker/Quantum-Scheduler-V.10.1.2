@@ -36,7 +36,12 @@ export function getSuperAdminToken(): string | null {
   return superAdminToken;
 }
 
-async function requestWithToken<T>(path: string, token: string | null, init: RequestInit = {}): Promise<T> {
+async function requestWithToken<T>(
+  path: string,
+  token: string | null,
+  init: RequestInit = {},
+  timeoutMs = 20000
+): Promise<T> {
   const headers = new Headers(init.headers);
   if (token) {
     headers.set('Authorization', `Bearer ${token}`);
@@ -46,7 +51,7 @@ async function requestWithToken<T>(path: string, token: string | null, init: Req
   }
   const isUpload = init.body instanceof FormData;
   const controller = !init.signal && !isUpload ? new AbortController() : null;
-  const timer = controller ? window.setTimeout(() => controller.abort(), 15000) : null;
+  const timer = controller ? window.setTimeout(() => controller.abort(), timeoutMs) : null;
   try {
     const res = await fetch(`${API_BASE}${path}`, {
       ...init,
@@ -74,8 +79,10 @@ async function requestWithToken<T>(path: string, token: string | null, init: Req
   }
 }
 
-const request = <T>(path: string, init: RequestInit = {}) => requestWithToken<T>(path, sessionToken, init);
-const saRequest = <T>(path: string, init: RequestInit = {}) => requestWithToken<T>(path, superAdminToken, init);
+const request = <T>(path: string, init: RequestInit = {}, timeoutMs = 20000) =>
+  requestWithToken<T>(path, sessionToken, init, timeoutMs);
+const saRequest = <T>(path: string, init: RequestInit = {}, timeoutMs = 20000) =>
+  requestWithToken<T>(path, superAdminToken, init, timeoutMs);
 
 export const api = {
   authStatus: () => request<AuthStatus>('/api/auth/status'),
@@ -126,14 +133,19 @@ export const api = {
       has_completed_welcome: boolean;
       onboarding_skipped: boolean;
       demo_initialized: boolean;
-    }>('/api/workspace/mode', {
-      method: 'POST',
-      body: JSON.stringify({ mode, mark_welcome_done: markWelcomeDone }),
-    }),
+    }>(
+      '/api/workspace/mode',
+      {
+        method: 'POST',
+        body: JSON.stringify({ mode, mark_welcome_done: markWelcomeDone }),
+      },
+      60000
+    ),
   resetDemoData: () =>
     request<{ ok: boolean; college_slug: string; mode: EnvMode; message: string; summary: Record<string, number> }>(
       '/api/workspace/demo/reset',
-      { method: 'POST' }
+      { method: 'POST' },
+      60000
     ),
   getOnboarding: () => request<OnboardingStatus>('/api/workspace/onboarding'),
   setOnboardingSkipped: (skipped: boolean) =>
@@ -463,7 +475,8 @@ export const superAdminApi = {
   createCollege: (payload: Record<string, unknown>) =>
     saRequest<{ ok: boolean; college: Record<string, unknown>; credentials: CredentialsCardData }>(
       '/api/super-admin/colleges',
-      { method: 'POST', body: JSON.stringify(payload) }
+      { method: 'POST', body: JSON.stringify(payload) },
+      60000
     ),
   updateCollege: (slug: string, payload: Record<string, unknown>) =>
     saRequest<ManagedCollege>(`/api/super-admin/colleges/${encodeURIComponent(slug)}`, {
@@ -478,7 +491,8 @@ export const superAdminApi = {
   retryProvision: (slug: string) =>
     saRequest<{ ok: boolean; summary: Record<string, unknown> }>(
       `/api/super-admin/colleges/${encodeURIComponent(slug)}/retry-provision`,
-      { method: 'POST' }
+      { method: 'POST' },
+      60000
     ),
   createCollegeAdmin: (slug: string, payload: Record<string, unknown>) =>
     saRequest<{ ok: boolean; user: ManagedUser; credentials: CredentialsCardData }>(
@@ -545,7 +559,8 @@ export const superAdminApi = {
   resetCollegeDemo: (slug: string) =>
     saRequest<{ ok: boolean; college_slug: string; summary: Record<string, number> }>(
       `/api/super-admin/databases/${encodeURIComponent(slug)}/reset-demo`,
-      { method: 'POST' }
+      { method: 'POST' },
+      60000
     ),
 
   listSessions: () => saRequest<{ items: ActiveSessionRow[]; total: number }>('/api/super-admin/sessions'),

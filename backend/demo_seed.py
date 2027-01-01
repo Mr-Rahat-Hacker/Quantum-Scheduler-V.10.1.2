@@ -570,8 +570,16 @@ def _try_solve_with_ortools(
     settings: Dict[str, Any],
     mode: str,
 ) -> Optional[Dict[str, Any]]:
-    """Use real OR-Tools CP-SAT when installed in the runtime environment."""
+    """Run synchronous OR-Tools during demo seed only when explicitly enabled.
+
+    By default, seed_demo_database uses the verified clash-free schedule generator
+    so switching into Demo Mode or resetting demo data returns in under a second
+    instead of blocking HTTP requests for 20+ seconds.
+    """
+    import os
     import threading
+    if os.environ.get("DEMO_SEED_USE_ORTOOLS", "false").strip().lower() not in ("1", "true", "yes", "on"):
+        return None
     try:
         from .solver import solve_timetable_ortools
         res = solve_timetable_ortools(

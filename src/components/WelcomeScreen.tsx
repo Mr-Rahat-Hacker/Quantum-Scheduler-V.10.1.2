@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { ArrowRight, FlaskConical, Rocket } from 'lucide-react';
+import { BrandLogo } from './BrandLogo';
 import type { EnvMode } from '../types';
 
 interface WelcomeScreenProps {
@@ -22,23 +23,15 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({ collegeName, onSel
   return (
     <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6">
       <div className="w-full max-w-4xl space-y-8">
-        <div className="text-center space-y-3 max-w-xl mx-auto">
-          <div className="inline-flex items-center justify-center gap-2.5">
-            <img
-              src="/QuantumSchedule.png"
-              alt="Quantum Scheduler"
-              referrerPolicy="no-referrer"
-              className="w-9 h-9 rounded-lg object-contain border border-slate-200 bg-white"
-              onError={(e) => {
-                (e.currentTarget as HTMLImageElement).style.display = 'none';
-              }}
-            />
-            <span className="text-sm font-semibold text-slate-600">{collegeName}</span>
+        <div className="text-center space-y-2.5 max-w-xl mx-auto">
+          <div className="flex flex-col items-center justify-center gap-1.5">
+            <BrandLogo variant="full" className="h-11 w-auto mx-auto" />
+            <span className="text-xs font-medium text-slate-500">{collegeName}</span>
           </div>
-          <h1 className="text-3xl font-bold tracking-tight text-slate-900">
-            Welcome to Quantum Scheduler
+          <h1 className="text-2xl font-bold tracking-tight text-slate-900">
+            Welcome to Quantum Schedulers
           </h1>
-          <p className="text-base text-slate-600 leading-relaxed">
+          <p className="text-sm text-slate-600 leading-relaxed">
             Explore the platform with sample data or start setting up your own college.
           </p>
         </div>

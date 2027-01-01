@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Lock, ArrowRight, AlertCircle, Building2, User, Eye, EyeOff, ShieldCheck } from 'lucide-react';
 import { api, setSessionToken } from '../api';
+import { BrandLogo } from './BrandLogo';
 import type { AuthStatus } from '../types';
 
 interface AuthGateProps {
@@ -69,20 +70,9 @@ export const AuthGate: React.FC<AuthGateProps> = ({
   return (
     <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6">
       <div className="w-full max-w-md bg-white border border-slate-200 rounded-xl p-8 space-y-6">
-        <div className="flex items-center gap-3">
-          <img
-            src="/QuantumSchedule.png"
-            alt="Quantum Scheduler"
-            referrerPolicy="no-referrer"
-            className="h-10 w-10 rounded-lg object-contain border border-slate-200 bg-white"
-            onError={(e) => {
-              (e.currentTarget as HTMLImageElement).style.display = 'none';
-            }}
-          />
-          <div>
-            <h1 className="text-xl font-bold tracking-tight text-slate-900">Quantum Scheduler</h1>
-            <p className="text-xs text-slate-500">College Workspace Sign In</p>
-          </div>
+        <div className="flex flex-col items-center text-center gap-1.5 pb-2 border-b border-slate-100">
+          <BrandLogo variant="full" className="h-10 w-auto" />
+          <p className="text-xs font-medium text-slate-500">College Workspace Sign In</p>
         </div>
 
         {backendError ? (

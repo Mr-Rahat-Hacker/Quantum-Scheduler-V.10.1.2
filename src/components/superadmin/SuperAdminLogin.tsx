@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
-import { ShieldCheck, Lock, User, Eye, EyeOff, AlertCircle, ArrowRight, ArrowLeft } from 'lucide-react';
+import { Lock, User, Eye, EyeOff, AlertCircle, ArrowRight, ArrowLeft } from 'lucide-react';
 import { setSuperAdminToken, superAdminApi } from '../../api';
+import { BrandLogo } from '../BrandLogo';
 
 interface SuperAdminLoginProps {
   onSuccess: () => void;
@@ -43,14 +44,9 @@ export const SuperAdminLogin: React.FC<SuperAdminLoginProps> = ({
   return (
     <div className="min-h-screen bg-slate-900 flex items-center justify-center p-6">
       <div className="w-full max-w-md bg-white border border-slate-200 rounded-xl p-8 space-y-6">
-        <div className="flex items-center gap-3">
-          <div className="w-10 h-10 rounded-lg bg-slate-900 text-white flex items-center justify-center shrink-0">
-            <ShieldCheck className="w-5 h-5" />
-          </div>
-          <div>
-            <h1 className="text-xl font-bold tracking-tight text-slate-900">Super Admin Console</h1>
-            <p className="text-xs text-slate-500">Quantum Scheduler Platform Administration</p>
-          </div>
+        <div className="flex flex-col items-center text-center gap-1.5 pb-2 border-b border-slate-100">
+          <BrandLogo variant="full" className="h-10 w-auto" />
+          <p className="text-xs font-medium text-slate-500">Super Admin Console · Platform Administration</p>
         </div>
 
         <form onSubmit={handleSubmit} className="space-y-4">

@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
-import { Lock, ArrowRight, AlertCircle, ShieldCheck } from 'lucide-react';
+import { Lock, ArrowRight, AlertCircle } from 'lucide-react';
 import { api, setSessionToken } from '../api';
+import { BrandLogo } from './BrandLogo';
 
 interface ForcePasswordChangeScreenProps {
   collegeName: string;
@@ -44,10 +45,8 @@ export const ForcePasswordChangeScreen: React.FC<ForcePasswordChangeScreenProps>
   return (
     <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6">
       <div className="w-full max-w-md bg-white border border-slate-200 rounded-xl p-8 space-y-6">
-        <div className="flex items-center gap-3">
-          <div className="w-10 h-10 rounded-lg bg-indigo-50 border border-indigo-100 flex items-center justify-center shrink-0">
-            <ShieldCheck className="w-5 h-5 text-indigo-600" />
-          </div>
+        <div className="space-y-3 pb-2 border-b border-slate-100">
+          <BrandLogo variant="full" className="h-9 w-auto" />
           <div>
             <h1 className="text-lg font-bold tracking-tight text-slate-900">Change Temporary Password</h1>
             <p className="text-xs text-slate-500">

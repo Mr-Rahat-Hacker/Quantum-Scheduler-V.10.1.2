@@ -8,9 +8,10 @@ import {
   Settings,
   UserCircle,
   LogOut,
-  ShieldCheck,
   Menu,
   X,
+  PanelLeftClose,
+  PanelLeftOpen,
 } from 'lucide-react';
 import {
   getSuperAdminToken,
@@ -18,6 +19,7 @@ import {
   superAdminApi,
   type CredentialsCardData,
 } from '../../api';
+import { BrandLogo } from '../BrandLogo';
 import { SuperAdminDashboardView } from './SuperAdminDashboardView';
 import { CollegeManagementView } from './CollegeManagementView';
 import { UserManagementView } from './UserManagementView';
@@ -47,9 +49,28 @@ interface SuperAdminAppProps {
 export const SuperAdminApp: React.FC<SuperAdminAppProps> = ({ onLoggedOut }) => {
   const [tab, setTab] = useState<SATab>('dashboard');
   const [mobileOpen, setMobileOpen] = useState(false);
+  const [sidebarHidden, setSidebarHidden] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem('qs_sa_sidebar_hidden') === '1';
+    } catch {
+      return false;
+    }
+  });
   const [adminName, setAdminName] = useState('Super Admin');
   const [adminUserId, setAdminUserId] = useState('');
   const [authReady, setAuthReady] = useState(false);
+
+  const toggleSidebar = useCallback(() => {
+    setSidebarHidden((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem('qs_sa_sidebar_hidden', next ? '1' : '0');
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  }, []);
 
   const [createCollegeOpen, setCreateCollegeOpen] = useState(false);
   const [credentialsModal, setCredentialsModal] = useState<{ title?: string; data: CredentialsCardData } | null>(null);
@@ -111,68 +132,82 @@ export const SuperAdminApp: React.FC<SuperAdminAppProps> = ({ onLoggedOut }) => 
   }
 
   return (
-    <div className="min-h-screen bg-slate-50 flex">
-      {/* Desktop Sidebar */}
-      <aside className="hidden lg:flex lg:flex-col lg:w-64 bg-slate-900 text-slate-200 shrink-0">
-        <div className="h-16 px-5 border-b border-slate-800 flex items-center gap-2.5">
-          <div className="w-8 h-8 rounded-lg bg-indigo-600 text-white flex items-center justify-center shrink-0">
-            <ShieldCheck className="w-4 h-4" />
-          </div>
-          <div className="min-w-0">
-            <p className="text-sm font-bold text-white leading-tight truncate">Quantum Scheduler</p>
-            <p className="text-[11px] text-slate-400 truncate">Super Admin Console</p>
-          </div>
-        </div>
-
-        <nav className="flex-1 p-3 space-y-1">
-          {NAV_ITEMS.map(({ id, label, icon: Icon }) => (
+    <div className="h-screen w-screen overflow-hidden bg-slate-50 flex">
+      {/* Desktop Sidebar (Hideable for full-screen ERP view) */}
+      {!sidebarHidden && (
+        <aside className="hidden lg:flex lg:flex-col lg:w-56 h-screen bg-slate-900 text-slate-200 shrink-0">
+          <div className="h-12 px-2.5 border-b border-slate-800 flex items-center justify-between gap-2 shrink-0">
             <button
-              key={id}
               type="button"
-              onClick={() => {
-                setTab(id);
-                if (id === 'users') setUsersCollegeFilter('all');
-                if (id === 'logs') setLogsCollegeFilter('all');
-              }}
-              className={`w-full flex items-center gap-2.5 px-3 py-2 text-sm font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                tab === id
-                  ? 'bg-indigo-600 text-white font-semibold'
-                  : 'text-slate-300 hover:bg-slate-800 hover:text-white'
-              }`}
+              onClick={() => setTab('dashboard')}
+              className="bg-white rounded px-2 py-1 flex items-center min-w-0 cursor-pointer"
+              title="Quantum Schedulers — Super Admin"
             >
-              <Icon className="w-4 h-4 shrink-0" />
-              <span>{label}</span>
+              <BrandLogo variant="full" className="h-5 w-auto" />
             </button>
-          ))}
-        </nav>
-
-        <div className="p-3 border-t border-slate-800 space-y-2">
-          <div className="px-3 py-1.5">
-            <p className="text-xs font-semibold text-white truncate">{adminName}</p>
-            <p className="text-[11px] font-mono text-slate-400 truncate">{adminUserId}</p>
+            <button
+              type="button"
+              onClick={toggleSidebar}
+              title="Hide sidebar"
+              aria-label="Hide sidebar"
+              className="p-1.5 text-slate-400 hover:text-white hover:bg-slate-800 rounded-md transition-colors shrink-0 cursor-pointer"
+            >
+              <PanelLeftClose className="w-4 h-4" />
+            </button>
           </div>
-          <button
-            type="button"
-            onClick={handleLogout}
-            className="w-full flex items-center gap-2.5 px-3 py-2 text-sm font-medium text-slate-300 hover:bg-red-950 hover:text-red-200 rounded-lg transition-colors cursor-pointer"
-          >
-            <LogOut className="w-4 h-4 shrink-0" />
-            <span>Logout</span>
-          </button>
-        </div>
-      </aside>
+
+          <nav className="flex-1 overflow-y-auto p-2 space-y-0.5">
+            {NAV_ITEMS.map(({ id, label, icon: Icon }) => (
+              <button
+                key={id}
+                type="button"
+                onClick={() => {
+                  setTab(id);
+                  if (id === 'users') setUsersCollegeFilter('all');
+                  if (id === 'logs') setLogsCollegeFilter('all');
+                }}
+                className={`w-full flex items-center gap-2.5 px-2.5 py-2 text-[13px] font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  tab === id
+                    ? 'bg-indigo-600 text-white font-semibold'
+                    : 'text-slate-300 hover:bg-slate-800 hover:text-white'
+                }`}
+              >
+                <Icon className="w-4 h-4 shrink-0" />
+                <span>{label}</span>
+              </button>
+            ))}
+          </nav>
+
+          <div className="p-2 border-t border-slate-800 space-y-1 shrink-0">
+            <div className="px-2.5 py-1">
+              <p className="text-xs font-semibold text-white truncate">{adminName}</p>
+              <p className="text-[11px] font-mono text-slate-400 truncate">{adminUserId}</p>
+            </div>
+            <button
+              type="button"
+              onClick={handleLogout}
+              className="w-full flex items-center gap-2.5 px-2.5 py-1.5 text-[13px] font-medium text-slate-300 hover:bg-red-950 hover:text-red-200 rounded-md transition-colors cursor-pointer"
+            >
+              <LogOut className="w-4 h-4 shrink-0" />
+              <span>Logout</span>
+            </button>
+          </div>
+        </aside>
+      )}
 
       {/* Mobile Drawer */}
       {mobileOpen && (
         <div className="fixed inset-0 z-50 lg:hidden flex">
-          <div className="w-64 bg-slate-900 text-slate-200 flex flex-col">
-            <div className="h-16 px-5 border-b border-slate-800 flex items-center justify-between">
-              <span className="text-sm font-bold text-white">Super Admin</span>
-              <button type="button" onClick={() => setMobileOpen(false)} className="p-1 text-slate-400">
-                <X className="w-5 h-5" />
+          <div className="w-64 bg-slate-900 text-slate-200 flex flex-col h-full">
+            <div className="h-12 px-3 border-b border-slate-800 flex items-center justify-between">
+              <div className="bg-white rounded px-2 py-1 flex items-center">
+                <BrandLogo variant="full" className="h-5 w-auto" />
+              </div>
+              <button type="button" onClick={() => setMobileOpen(false)} aria-label="Close menu" className="p-1.5 text-slate-400 cursor-pointer">
+                <X className="w-4 h-4" />
               </button>
             </div>
-            <nav className="flex-1 p-3 space-y-1">
+            <nav className="flex-1 overflow-y-auto p-2 space-y-0.5">
               {NAV_ITEMS.map(({ id, label, icon: Icon }) => (
                 <button
                   key={id}
@@ -181,7 +216,7 @@ export const SuperAdminApp: React.FC<SuperAdminAppProps> = ({ onLoggedOut }) => 
                     setTab(id);
                     setMobileOpen(false);
                   }}
-                  className={`w-full flex items-center gap-2.5 px-3 py-2 text-sm font-medium rounded-lg ${
+                  className={`w-full flex items-center gap-2.5 px-2.5 py-2 text-[13px] font-medium rounded-md ${
                     tab === id ? 'bg-indigo-600 text-white' : 'text-slate-300'
                   }`}
                 >
@@ -190,8 +225,8 @@ export const SuperAdminApp: React.FC<SuperAdminAppProps> = ({ onLoggedOut }) => 
                 </button>
               ))}
             </nav>
-            <div className="p-3 border-t border-slate-800">
-              <button type="button" onClick={handleLogout} className="w-full flex items-center gap-2.5 px-3 py-2 text-sm text-slate-300">
+            <div className="p-2 border-t border-slate-800">
+              <button type="button" onClick={handleLogout} className="w-full flex items-center gap-2.5 px-2.5 py-1.5 text-[13px] text-slate-300 cursor-pointer">
                 <LogOut className="w-4 h-4" />
                 <span>Logout</span>
               </button>
@@ -201,29 +236,68 @@ export const SuperAdminApp: React.FC<SuperAdminAppProps> = ({ onLoggedOut }) => 
         </div>
       )}
 
-      {/* Main Content */}
-      <div className="flex-1 flex flex-col min-w-0">
-        <header className="h-16 bg-white border-b border-slate-200 px-4 lg:px-8 flex items-center justify-between gap-4 shrink-0">
-          <div className="flex items-center gap-3 min-w-0">
-            <button type="button" onClick={() => setMobileOpen(true)} className="lg:hidden p-2 -ml-2 text-slate-600">
-              <Menu className="w-5 h-5" />
+      {/* Main Column: Frozen Header + Full-Width Scrollable Content */}
+      <div className="flex-1 flex flex-col min-w-0 h-screen overflow-hidden">
+        <header className="sticky top-0 z-30 h-12 bg-white border-b border-slate-200 px-3 lg:px-4 flex items-center justify-between gap-3 shrink-0">
+          <div className="flex items-center gap-2 min-w-0">
+            <button type="button" onClick={() => setMobileOpen(true)} aria-label="Open menu" className="lg:hidden p-1.5 -ml-1 text-slate-600 hover:bg-slate-100 rounded-md cursor-pointer">
+              <Menu className="w-4 h-4" />
             </button>
-            <div className="text-sm text-slate-500 flex items-center gap-2 truncate">
+            {sidebarHidden && (
+              <>
+                <button
+                  type="button"
+                  onClick={toggleSidebar}
+                  title="Show sidebar"
+                  aria-label="Show sidebar"
+                  className="hidden lg:inline-flex items-center justify-center p-1.5 text-slate-600 hover:text-slate-900 hover:bg-slate-100 rounded-md transition-colors cursor-pointer shrink-0"
+                >
+                  <PanelLeftOpen className="w-4 h-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setTab('dashboard')}
+                  className="hidden lg:inline-flex items-center shrink-0 cursor-pointer"
+                  title="Quantum Schedulers — Super Admin"
+                >
+                  <BrandLogo variant="icon" className="h-6 w-6" />
+                </button>
+                <span className="hidden lg:inline text-slate-300 shrink-0">/</span>
+              </>
+            )}
+            <div className="text-[13px] text-slate-500 flex items-center gap-1.5 truncate">
               <span>Platform</span>
               <span className="text-slate-300">/</span>
-              <span className="font-semibold text-slate-900">
+              <span className="font-semibold text-slate-900 whitespace-nowrap">
                 {NAV_ITEMS.find((i) => i.id === tab)?.label}
               </span>
+              <span className="hidden sm:inline text-slate-300">·</span>
+              <span className="hidden sm:inline text-xs font-medium text-indigo-700 whitespace-nowrap">Super Admin</span>
             </div>
           </div>
           <div className="flex items-center gap-2 shrink-0">
-            <span className="hidden sm:inline-flex px-2.5 py-1 text-[11px] font-bold bg-indigo-50 text-indigo-800 border border-indigo-200 rounded">
-              SUPER ADMIN
-            </span>
+            <button
+              type="button"
+              onClick={() => setCreateCollegeOpen(true)}
+              className="px-3 py-1.5 text-xs font-semibold text-white bg-indigo-600 rounded-md hover:bg-indigo-700 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              + New College
+            </button>
+            {sidebarHidden && (
+              <button
+                type="button"
+                onClick={handleLogout}
+                title="Logout"
+                aria-label="Logout"
+                className="hidden lg:inline-flex items-center justify-center p-1.5 text-slate-500 hover:text-red-700 hover:bg-red-50 rounded-md transition-colors cursor-pointer shrink-0"
+              >
+                <LogOut className="w-4 h-4" />
+              </button>
+            )}
           </div>
         </header>
 
-        <main className="flex-1 p-4 lg:p-8 max-w-7xl w-full mx-auto">
+        <main className="flex-1 overflow-y-auto overflow-x-hidden w-full px-3 py-3 lg:px-4 lg:py-3.5">
           {tab === 'dashboard' && (
             <SuperAdminDashboardView
               onOpenCreateCollege={() => setCreateCollegeOpen(true)}
